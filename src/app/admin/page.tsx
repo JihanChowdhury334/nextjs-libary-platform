@@ -2,7 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { and, count, eq, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { books, borrowings, categories, users } from "@/db/schema";
+import { books, borrowings, categories, reservations, users } from "@/db/schema";
 import { currentUser, hasRole, STAFF_ROLES } from "@/lib/auth";
 import { StatCard } from "@/components/StatCard";
 
@@ -23,7 +23,7 @@ async function stats() {
     })
     .from(books);
 
-  const [[people], [categoryCount], [activeLoans], [overdueLoans]] = await Promise.all([
+  const [[people], [categoryCount], [activeLoans], [overdueLoans], [queue]] = await Promise.all([
     db.select({ n: count() }).from(users),
     db.select({ n: count() }).from(categories),
     db.select({ n: count() }).from(borrowings).where(eq(borrowings.status, "borrowed")),
@@ -31,6 +31,12 @@ async function stats() {
       .select({ n: count() })
       .from(borrowings)
       .where(and(eq(borrowings.status, "borrowed"), lt(borrowings.dueDate, today))),
+    db
+      .select({
+        waiting: sql<number>`count(*) filter (where ${reservations.status} = 'waiting')::int`,
+        held: sql<number>`count(*) filter (where ${reservations.status} = 'ready')::int`,
+      })
+      .from(reservations),
   ]);
 
   return {
@@ -39,6 +45,8 @@ async function stats() {
     categories: categoryCount.n,
     activeLoans: activeLoans.n,
     overdueLoans: overdueLoans.n,
+    waiting: queue.waiting,
+    held: queue.held,
   };
 }
 
@@ -89,7 +97,13 @@ export default async function AdminPage() {
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <StatCard label="Active loans" value={s.activeLoans.toLocaleString()} />
             <StatCard label="Overdue" value={s.overdueLoans.toLocaleString()} />
-            <StatCard label="Copies out" value={s.onLoan.toLocaleString()} />
+            <StatCard
+              label="Copies off the shelf"
+              value={s.onLoan.toLocaleString()}
+              hint="on loan or on hold"
+            />
+            <StatCard label="On hold" value={s.held.toLocaleString()} />
+            <StatCard label="People waiting" value={s.waiting.toLocaleString()} />
             <StatCard label="Registered users" value={s.users.toLocaleString()} />
           </div>
         </section>

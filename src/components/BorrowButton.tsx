@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { BookMarked, Check, Loader2 } from "lucide-react";
@@ -14,10 +15,12 @@ export default function BorrowButton({
   bookId,
   available,
   className = "btn btn-primary",
+  onBorrowed,
 }: {
   bookId: number;
   available: boolean;
   className?: string;
+  onBorrowed?: () => void;
 }) {
   const router = useRouter();
   const { status } = useSession();
@@ -26,9 +29,9 @@ export default function BorrowButton({
 
   if (!available && state !== "done") {
     return (
-      <span className="chip chip-danger" role="status">
-        All copies on loan
-      </span>
+      <Link href={`/books/${bookId}`} className={className}>
+        See the waitlist
+      </Link>
     );
   }
 
@@ -49,6 +52,7 @@ export default function BorrowButton({
     if (result.ok) {
       setState("done");
       router.refresh();
+      onBorrowed?.();
       return;
     }
 

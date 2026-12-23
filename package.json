@@ -11,12 +11,13 @@
     "db:migrate": "drizzle-kit migrate",
     "db:studio": "drizzle-kit studio",
     "typecheck": "tsc --noEmit",
-    "test": "node --import ./tests/alias-loader.mjs --test 'tests/**/*.test.ts'",
+    "test": "node --import ./tests/alias-loader.mjs --test --test-concurrency=1 'tests/**/*.test.ts'",
     "db:seed": "node --import ./tests/alias-loader.mjs scripts/seed.ts",
-    "db:benchmark": "node --import ./tests/alias-loader.mjs scripts/benchmark-browse.ts"
+    "db:benchmark": "node --import ./tests/alias-loader.mjs scripts/benchmark-browse.ts",
+    "db:expire-holds": "node --import ./tests/alias-loader.mjs scripts/expire-holds.ts",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@auth/drizzle-adapter": "^1.10.0",
     "bcrypt": "^6.0.0",
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.0.0",
@@ -33,12 +34,15 @@
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3",
+    "@playwright/test": "^1.63.0",
     "@tailwindcss/postcss": "^4",
     "@types/bcrypt": "^6.0.0",
     "@types/node": "^20",
     "@types/pg": "^8.15.5",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "eslint": "^9",
     "eslint-config-next": "^15.5.31",
     "tailwindcss": "^4",

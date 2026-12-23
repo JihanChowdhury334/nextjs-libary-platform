@@ -124,7 +124,11 @@ export const borrowings = pgTable(
   ]
 );
 
-// Book reservations
+// Waitlist. One row per place in a queue; see src/lib/loans.ts for the lifecycle.
+//
+//   waiting --> ready --> fulfilled   (the borrower collected the held copy)
+//      |          |-----> expired     (the hold ran out, next in line gets it)
+//      '----------'-----> cancelled
 export const reservations = pgTable(
   "reservations",
   {
@@ -135,12 +139,32 @@ export const reservations = pgTable(
     bookId: integer("book_id")
       .references(() => books.id)
       .notNull(),
-    reservedAt: timestamp("reserved_at").defaultNow(),
-    expiresAt: timestamp("expires_at").notNull(),
-    status: varchar("status", { length: 20 }).notNull().default("active"),
+    reservedAt: timestamp("reserved_at").notNull().defaultNow(),
+    // Set when a returned copy is put aside for this borrower.
+    expiresAt: timestamp("expires_at"),
+    status: varchar("status", { length: 20 }).notNull().default("waiting"),
     createdAt: timestamp("created_at").defaultNow(),
   },
-  (t) => [index("reservations_user_status_idx").on(t.userId, t.status)]
+  (t) => [
+    check(
+      "reservations_status_valid",
+      sql`${t.status} in ('waiting', 'ready', 'fulfilled', 'cancelled', 'expired')`
+    ),
+    // A held copy must have a deadline, or it could sit off the shelf forever.
+    check(
+      "reservations_ready_has_expiry",
+      sql`${t.status} <> 'ready' or ${t.expiresAt} is not null`
+    ),
+    // One live place in the queue per borrower and title.
+    uniqueIndex("reservations_one_open_per_user_book")
+      .on(t.userId, t.bookId)
+      .where(sql`${t.status} in ('waiting', 'ready')`),
+    // Finds the head of a book's queue without reading closed rows.
+    index("reservations_open_queue_idx")
+      .on(t.bookId, t.status, t.id)
+      .where(sql`${t.status} in ('waiting', 'ready')`),
+    index("reservations_user_status_idx").on(t.userId, t.status),
+  ]
 );
 
 // Fines for overdue books
@@ -166,4 +190,5 @@ export const fines = pgTable(
 export type Book = typeof books.$inferSelect;
 export type Category = typeof categories.$inferSelect;
 export type Borrowing = typeof borrowings.$inferSelect;
+export type Reservation = typeof reservations.$inferSelect;
 export type User = typeof users.$inferSelect;

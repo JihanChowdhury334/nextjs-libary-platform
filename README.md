@@ -6,25 +6,35 @@ reach for at the same instant. This project is a working catalogue and loan
 system built around that problem: the copy count is the state that has to stay
 correct, and the code is arranged so that it does.
 
+When every copy is out, borrowers join a waitlist. A returned copy is held for the
+first person in line for 48 hours, then offered to the next.
+
 Stack: Next.js 15 (App Router), TypeScript, PostgreSQL 16, Drizzle ORM,
-NextAuth.
+NextAuth, Playwright.
+
+- **[Design notes](docs/DESIGN.md)**: who gets the copy, the locking, and what was rejected
+- **[API specification](public/openapi.json)**: OpenAPI 3.1, checked against the running app in CI
+
+![A borrower's loans page, with one copy ready to collect from the waitlist](screenshots/waitlist.png)
 
 ---
 
 ## Invariants
 
-These four statements are true of the database at every instant, including
-while concurrent requests are in flight. Each is enforced by a constraint, not
-by a check in a request handler.
+These statements are true of the database at every instant, including
+while concurrent requests are in flight. All but the last are
+enforced by a constraint, not by a check in a request handler.
 
 | Invariant | Enforced by |
 |---|---|
 | `0 <= available_copies <= total_copies` for every book | `CHECK` constraints `books_available_copies_non_negative`, `books_available_lte_total` |
 | A borrower holds at most one active loan of a given title | Partial unique index `borrowings_one_active_loan_per_user_book` on `(user_id, book_id) WHERE status = 'borrowed'` |
 | A loan is `returned` if and only if it has a `returned_at` timestamp | `CHECK` constraint `borrowings_returned_at_matches_status` |
-| `sum(total_copies - available_copies)` equals the number of active loans | Maintained by the borrow/return transactions; the two `CHECK` constraints above make a drift impossible to persist |
+| A borrower has at most one open place in line per title | Partial unique index `reservations_one_open_per_user_book` |
+| A copy held for a borrower has a deadline | `CHECK` constraint `reservations_ready_has_expiry` |
+| `total_copies` = on the shelf + on loan + held | Transactions in `loans.ts` and `waitlist.ts`, tested with random concurrent operations |
 
-The point of pushing these into the schema is that they survive code that has
+The point of pushing them into the schema is that they survive code that has
 not been written yet. A future admin screen, a batch import or a bug in a new
 route cannot violate them; the write is rejected.
 
@@ -45,6 +55,7 @@ src/
     index.ts        pooled connection
   lib/
     loans.ts        borrow / return — the concurrency-critical path
+    waitlist.ts     the queue: join, leave, hold a copy, expire a hold
     books.ts        the browse query, shared by the page and the benchmark
     auth.ts         NextAuth options, session helpers, role checks
     validation.ts   typed parsers for every API input
@@ -67,12 +78,11 @@ Two deliberate choices:
 
 ### Data model
 
-Six tables. `users`, `categories`, `books`, `borrowings` are in active use;
-`reservations` and `fines` exist in the schema and are not yet wired to any
-feature.
+Six tables. `fines` exists in the schema and is not yet wired to any feature.
 
 ```
-categories 1 ──< books 1 ──< borrowings >── 1 users
+categories 1 ──< books 1 ──< reservations >── 1 users
+                 books 1 ──< borrowings >── 1 users
                                   │
                                   └──< fines
 ```
@@ -105,40 +115,35 @@ UPDATE books
 RETURNING available_copies;
 ```
 
-Postgres takes a row lock for the duration of that statement. Concurrent
-updaters queue on it, and each one re-evaluates `available_copies > 0` against
-the value the previous transaction committed. When the last copy is gone the
-predicate is false, the statement affects zero rows, and zero rows is what
-"unavailable" means — there is no separate check to race against.
+When the last copy is gone the predicate is false, the statement affects zero
+rows, and zero rows is what "unavailable" means. The count is never read into the
+application and written back, so there is no stale value to act on.
 
 The `INSERT` into `borrowings` runs in the same transaction. If it trips the
 partial unique index (the same borrower already has this title out), the
 transaction rolls back and takes the decrement with it, so a rejected duplicate
 never leaks a copy.
 
-**Alternative considered and rejected:** `SELECT ... FOR UPDATE` on the book
-row, then branch in TypeScript, then `UPDATE`. It is correct, and it was
-rejected for two reasons. It is three round trips where one will do, holding
-the row lock across all of them and so widening the window in which other
-borrowers are blocked. And it puts the rule in application code, where the next
-person to add a write path has to remember to take the lock — whereas the
-conditional `UPDATE` carries its own guard, and the `CHECK` constraint catches
-anyone who forgets.
+Before either statement, the transaction locks the book's row. The conditional
+`UPDATE` alone was enough until the waitlist arrived; now a free copy may be
+promised to someone, so the decision covers two tables. Taking that lock first on
+every path also removed a deadlock between returning and re-borrowing the same
+title. [docs/DESIGN.md](docs/DESIGN.md) explains both.
 
 ### Returning
 
-The mirror image, and idempotent for the same reason:
+Returning is idempotent, because the status change is conditional too:
 
 ```sql
 UPDATE borrowings
    SET status = 'returned', returned_at = now()
- WHERE id = $1 AND user_id = $2 AND status = 'borrowed'
-RETURNING book_id;
+ WHERE id = $1 AND status = 'borrowed'
+RETURNING id;
 ```
 
-The first call matches, flips the row, and increments the book. Every later
-call — a double-clicked button, a retried request, a replayed POST — matches
-zero rows, so the increment never runs a second time and the copy count cannot
+The first call matches and releases the copy, to the head of the waitlist or back
+to the shelf. Every later call — a double-clicked button, a retried request, a
+replayed POST — matches zero rows, so the copy is never released a second time and the copy count cannot
 be inflated above `total_copies`.
 
 ---
@@ -146,13 +151,14 @@ be inflated above `total_copies`.
 ## Tests
 
 ```
-npm test
+npm test              # against a real database
+npm run test:e2e      # browser and HTTP, against a production build
 ```
 
 Run against a real Postgres database, not a mock: the invariants under test are
 database invariants, and a fake would only prove the fake works.
 
-22 tests, all passing. The ones that matter:
+35 database, validation and specification tests, and 6 end-to-end tests. The ones that matter:
 
 | Test | Concurrency | Asserts |
 |---|---|---|
@@ -165,6 +171,9 @@ database invariants, and a fake would only prove the fake works.
 | Double return in sequence | 1 | second call reports `already_returned`, count stays at `total_copies` |
 | Returning another user's loan | 1 | reports `not_found`, the loan stays open |
 | Raw `UPDATE` to a negative count | 1 | rejected, SQLSTATE 23514 |
+| 600 random borrows, returns, joins and leaves by 12 users | 20 | after every batch, all copies are accounted for and nobody waits while one is free |
+| One user returns and re-borrows the same title, 50 rounds | 3 | no deadlock |
+| Three people in three browsers | 3 | the returned copy goes to the person waiting, and the third cannot take it |
 
 Plus 11 validation tests covering integer coercion, LIKE-wildcard escaping,
 bcrypt's 72-byte truncation, and the fact that `availableCopies` is not a field
@@ -239,7 +248,7 @@ Worth revisiting if the catalogue grows by an order of magnitude.
   `{ error: { code, message, details? } }` with a status that matches — 400 for
   malformed input, 401 unauthenticated, 403 wrong role, 404 missing, 409 for a
   well-formed request the current state forbids (`unavailable`,
-  `already_borrowed`, `already_returned`, `email_taken`).
+  `already_borrowed`, `already_waiting`, `email_taken` and so on).
 - **No leaked exceptions.** Thrown values are logged server-side and answered
   with a generic 500. Driver errors carry SQL text, constraint names and
   sometimes parameter values, and none of that reaches the client.
@@ -294,13 +303,15 @@ Seeded accounts (local sample data only): `admin@library.local` and
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
 | `npm test` | node:test suites — needs a migrated database |
+| `npm run test:e2e` | Playwright tests — needs `npm run build` first |
+| `npm run db:expire-holds` | pass on held copies nobody collected; run it from a scheduler |
 | `npm run db:generate` | generate a migration from `src/db/schema.ts` |
 | `npm run db:migrate` | apply migrations |
 | `npm run db:seed` | reset and seed (`BOOK_COUNT` to change the size) |
 | `npm run db:benchmark` | the before/after index measurement above |
 
-Point `DATABASE_URL` at a throwaway database before running `npm test` or
-`npm run db:seed`: both truncate every table.
+Point `DATABASE_URL` at a throwaway database before running `npm test`,
+`npm run test:e2e` or `npm run db:seed`: each one truncates every table.
 
 The test runner is Node's built-in `node:test` with native TypeScript stripping
 — no test framework dependency. `tests/alias-hooks.mjs` is a small resolver
@@ -322,8 +333,8 @@ import the same source files the application does.
 
 Stated plainly, because an empty admin screen is worse than an honest one:
 
-- **Reservations and fines** have tables and no features. Nothing reads or
-  writes them.
+- **Fines** have a table and no feature. Nothing reads or writes it.
+- **Notifications.** The site shows when a held copy is ready; nothing is emailed.
 - **Editing and withdrawing books** — the schema supports `is_active = false`,
   there is no UI for it. Books can be added, not changed or removed.
 - **User management** — roles are assigned by a direct database update. There
@@ -332,7 +343,7 @@ Stated plainly, because an empty admin screen is worse than an honest one:
   `due_date` when the page renders; no fine is ever created and nothing is
   emailed.
 - **Rate limiting** — signup and sign-in are not throttled.
-- **Renewals, holds, loan history for staff, CSV import** — none of these exist.
+- **Renewals, loan history for staff, CSV import** — none of these exist.
 
 ---
 

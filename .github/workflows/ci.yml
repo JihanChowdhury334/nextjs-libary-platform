@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  DATABASE_URL: postgresql://library:library@localhost:5432/library
+  NEXTAUTH_SECRET: ci-only-secret
+
+jobs:
+  check:
+    name: Types, lint and database tests
+    runs-on: ubuntu-latest
+    services: &postgres
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: library, POSTGRES_PASSWORD: library, POSTGRES_DB: library }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U library" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run db:migrate
+      - name: schema.ts and the migrations agree
+        run: npx drizzle-kit generate && test -z "$(git status --porcelain drizzle)"
+      - run: npm test
+      - name: No known high or critical vulnerabilities in what ships
+        run: npm audit --omit=dev --audit-level=high
+
+  e2e:
+    name: Browser and API tests
+    runs-on: ubuntu-latest
+    services: *postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run db:migrate
+      - run: npm run build
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: playwright-report, path: playwright-report }
