@@ -1,5 +1,5 @@
 {
-  "name": "my-app2",
+  "name": "library-platform",
   "version": "0.1.0",
   "private": true,
   "scripts": {
@@ -9,19 +9,24 @@
     "lint": "eslint",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import ./tests/alias-loader.mjs --test --test-concurrency=1 'tests/**/*.test.ts'",
+    "db:seed": "node --import ./tests/alias-loader.mjs scripts/seed.ts",
+    "db:benchmark": "node --import ./tests/alias-loader.mjs scripts/benchmark-browse.ts",
+    "db:expire-holds": "node --import ./tests/alias-loader.mjs scripts/expire-holds.ts",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@auth/drizzle-adapter": "^1.10.0",
     "bcrypt": "^6.0.0",
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.0.0",
     "dotenv": "^17.2.3",
     "drizzle-kit": "^0.31.5",
-    "drizzle-orm": "^0.44.6",
+    "drizzle-orm": "^0.45.4",
     "lucide-react": "^0.400.0",
-    "next": "15.5.4",
-    "next-auth": "^4.24.11",
+    "next": "^15.5.31",
+    "next-auth": "^4.24.15",
     "pg": "^8.16.3",
     "react": "19.1.0",
     "react-dom": "19.1.0",
@@ -29,15 +34,21 @@
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3",
+    "@playwright/test": "^1.63.0",
     "@tailwindcss/postcss": "^4",
     "@types/bcrypt": "^6.0.0",
     "@types/node": "^20",
     "@types/pg": "^8.15.5",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "eslint": "^9",
-    "eslint-config-next": "15.5.4",
+    "eslint-config-next": "^15.5.31",
     "tailwindcss": "^4",
     "typescript": "^5"
+  },
+  "overrides": {
+    "postcss": "^8.5.23"
   }
 }
