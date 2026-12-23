@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { seedLibrary, signInViaForm } from "./fixtures";
+import { seedLibrary, signInViaApi, signInViaForm } from "./fixtures";
 
 let scarceId: number;
 
@@ -19,7 +19,9 @@ test("a returned book goes to the person waiting for it, not to a walk-up", asyn
 
   await ana.goto(book);
   await ana.getByRole("button", { name: "Borrow" }).click();
-  await expect(ana.getByText("Added to your loans.")).toBeVisible();
+  await expect(ana.getByText("You have this book until")).toBeVisible();
+  // The borrower used to be offered a place in the queue for their own copy.
+  await expect(ana.getByRole("button", { name: "Join the waitlist" })).toHaveCount(0);
 
   await ben.goto(book);
   await ben.getByRole("button", { name: "Join the waitlist" }).click();
@@ -40,6 +42,22 @@ test("a returned book goes to the person waiting for it, not to a walk-up", asyn
   await ben.getByRole("button", { name: "Borrow" }).click();
   await expect(ben.getByText("Ready to collect")).toHaveCount(0);
   await expect(ben.getByRole("list", { name: "Loans" }).getByText("Due in 14 days")).toBeVisible();
+});
+
+test("joining the waitlist right after the page opens always shows", async ({ page, request }) => {
+  // The refreshed page was sometimes thrown away while the first one was still
+  // streaming in, about once in six tries. Hence the repeats.
+  await signInViaApi(request, "Ana");
+  await request.post("/api/borrow", { data: { bookId: scarceId } });
+  await signInViaForm(page, "Ben");
+
+  for (let i = 0; i < 12; i++) {
+    await page.goto(`/books/${scarceId}`);
+    await page.getByRole("button", { name: "Join the waitlist" }).click();
+    await expect(page.getByText("You are number 1 of 1 in line.")).toBeVisible();
+    await page.getByRole("button", { name: "Leave the waitlist" }).click();
+    await expect(page.getByRole("button", { name: "Join the waitlist" })).toBeVisible();
+  }
 });
 
 test("staff pages stay closed to borrowers and strangers", async ({ page }) => {
