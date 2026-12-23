@@ -1,16 +1,16 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Library Platform API",
-    "version": "1.0.0",
-    "description": "Every success is `{ data }` and every failure is `{ error: { code, message, details? } }`. Branch on `error.code`; `message` is for people."
+    "title": "Front Row API",
+    "version": "2.0.0",
+    "description": "Tickets for events with a fixed number of seats. Every success is `{ data }` and every failure is `{ error: { code, message, details? } }`. Branch on `error.code`; `message` is for people. Times are UTC in answers."
   },
   "tags": [
     {
-      "name": "Catalogue"
+      "name": "Events"
     },
     {
-      "name": "Loans"
+      "name": "Tickets"
     },
     {
       "name": "Waitlist"
@@ -20,13 +20,13 @@
     }
   ],
   "paths": {
-    "/api/books": {
+    "/api/events": {
       "get": {
-        "operationId": "listBooks",
+        "operationId": "listEvents",
         "tags": [
-          "Catalogue"
+          "Events"
         ],
-        "summary": "Browse and search the catalogue",
+        "summary": "Browse and search upcoming events",
         "description": "Out-of-range paging values are clamped, not rejected.",
         "security": [],
         "parameters": [
@@ -38,7 +38,7 @@
               "type": "string",
               "maxLength": 100
             },
-            "description": "Matches any part of the title, author or ISBN."
+            "description": "Matches any part of the title, host or venue."
           },
           {
             "name": "category",
@@ -70,12 +70,12 @@
               "maximum": 50,
               "default": 12
             },
-            "description": "Titles per page."
+            "description": "Events per page."
           }
         ],
         "responses": {
           "200": {
-            "description": "One page of titles, sorted by title.",
+            "description": "One page of upcoming events, soonest first.",
             "content": {
               "application/json": {
                 "schema": {
@@ -87,17 +87,17 @@
                     "data": {
                       "type": "object",
                       "required": [
-                        "books",
+                        "events",
                         "total",
                         "page",
                         "limit",
                         "totalPages"
                       ],
                       "properties": {
-                        "books": {
+                        "events": {
                           "type": "array",
                           "items": {
-                            "$ref": "#/components/schemas/BookSummary"
+                            "$ref": "#/components/schemas/Event"
                           }
                         },
                         "total": {
@@ -127,12 +127,12 @@
         }
       },
       "post": {
-        "operationId": "createBook",
+        "operationId": "createEvent",
         "tags": [
-          "Catalogue"
+          "Events"
         ],
-        "summary": "Add a title",
-        "description": "Staff only.",
+        "summary": "Add an event",
+        "description": "Organizers and admins only.",
         "security": [
           {
             "session": []
@@ -143,14 +143,14 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NewBook"
+                "$ref": "#/components/schemas/NewEvent"
               }
             }
           }
         },
         "responses": {
           "201": {
-            "description": "The new title, with every copy on the shelf.",
+            "description": "The new event, with every seat free.",
             "content": {
               "application/json": {
                 "schema": {
@@ -162,11 +162,11 @@
                     "data": {
                       "type": "object",
                       "required": [
-                        "book"
+                        "event"
                       ],
                       "properties": {
-                        "book": {
-                          "$ref": "#/components/schemas/Book"
+                        "event": {
+                          "$ref": "#/components/schemas/Event"
                         }
                       },
                       "additionalProperties": false
@@ -198,7 +198,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`. The caller is not a librarian or admin.",
+            "description": "`forbidden`. The caller is not an organizer or admin.",
             "content": {
               "application/json": {
                 "schema": {
@@ -213,13 +213,13 @@
         }
       }
     },
-    "/api/books/{id}": {
+    "/api/events/{id}": {
       "get": {
-        "operationId": "getBook",
+        "operationId": "getEvent",
         "tags": [
-          "Catalogue"
+          "Events"
         ],
-        "summary": "Get one title",
+        "summary": "Get one event",
         "security": [],
         "parameters": [
           {
@@ -234,7 +234,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The title and its category.",
+            "description": "The event, past or upcoming.",
             "content": {
               "application/json": {
                 "schema": {
@@ -246,22 +246,11 @@
                     "data": {
                       "type": "object",
                       "required": [
-                        "book",
-                        "category"
+                        "event"
                       ],
                       "properties": {
-                        "book": {
-                          "$ref": "#/components/schemas/Book"
-                        },
-                        "category": {
-                          "anyOf": [
-                            {
-                              "$ref": "#/components/schemas/Category"
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
+                        "event": {
+                          "$ref": "#/components/schemas/Event"
                         }
                       },
                       "additionalProperties": false
@@ -273,7 +262,7 @@
             }
           },
           "400": {
-            "description": "`invalid_request`. `details` names each field that was wrong.",
+            "description": "`invalid_request`. The id is not a positive integer.",
             "content": {
               "application/json": {
                 "schema": {
@@ -283,7 +272,7 @@
             }
           },
           "404": {
-            "description": "`not_found`. No such title, or it was withdrawn.",
+            "description": "`not_found`. No such event, or it was taken down.",
             "content": {
               "application/json": {
                 "schema": {
@@ -302,7 +291,7 @@
       "get": {
         "operationId": "listCategories",
         "tags": [
-          "Catalogue"
+          "Events"
         ],
         "summary": "List categories",
         "security": [],
@@ -344,235 +333,13 @@
         }
       }
     },
-    "/api/borrow": {
-      "post": {
-        "operationId": "borrowBook",
-        "tags": [
-          "Loans"
-        ],
-        "summary": "Borrow a copy",
-        "description": "Collects the caller's held copy if there is one, otherwise takes one from the shelf.",
-        "security": [
-          {
-            "session": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BookId"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "The new loan.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "borrowingId",
-                        "bookId",
-                        "dueDate",
-                        "availableCopies",
-                        "fromHold"
-                      ],
-                      "properties": {
-                        "borrowingId": {
-                          "type": "integer"
-                        },
-                        "bookId": {
-                          "type": "integer"
-                        },
-                        "dueDate": {
-                          "type": "string",
-                          "format": "date"
-                        },
-                        "availableCopies": {
-                          "type": "integer"
-                        },
-                        "fromHold": {
-                          "type": "boolean",
-                          "description": "True when the loan collected a copy held from the waitlist."
-                        }
-                      },
-                      "additionalProperties": false
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "`invalid_request`. `details` names each field that was wrong.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "`unauthenticated`. There is no valid session.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "`not_found`. No such title.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "`unavailable`: no copy is free for this caller. `already_borrowed`: the caller has this title out.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "500": {
-            "$ref": "#/components/responses/ServerError"
-          }
-        }
-      }
-    },
-    "/api/return": {
-      "post": {
-        "operationId": "returnBook",
-        "tags": [
-          "Loans"
-        ],
-        "summary": "Return a loan",
-        "description": "The copy goes to the first person on the waitlist, or back on the shelf. Safe to retry.",
-        "security": [
-          {
-            "session": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReturnRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The loan is closed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "data"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "borrowingId",
-                        "bookId",
-                        "availableCopies"
-                      ],
-                      "properties": {
-                        "borrowingId": {
-                          "type": "integer"
-                        },
-                        "bookId": {
-                          "type": "integer"
-                        },
-                        "availableCopies": {
-                          "type": "integer"
-                        }
-                      },
-                      "additionalProperties": false
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "`invalid_request`. `details` names each field that was wrong.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "`unauthenticated`. There is no valid session.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "`not_found`. No such loan, or it belongs to someone else.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "`already_returned`.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "500": {
-            "$ref": "#/components/responses/ServerError"
-          }
-        }
-      }
-    },
-    "/api/my-books": {
+    "/api/tickets": {
       "get": {
-        "operationId": "listMyLoans",
+        "operationId": "listMyTickets",
         "tags": [
-          "Loans"
+          "Tickets"
         ],
-        "summary": "List the caller's loans",
+        "summary": "List the caller's tickets",
         "security": [
           {
             "session": []
@@ -580,7 +347,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Current and past loans, newest first.",
+            "description": "Active and cancelled tickets, newest first.",
             "content": {
               "application/json": {
                 "schema": {
@@ -592,13 +359,13 @@
                     "data": {
                       "type": "object",
                       "required": [
-                        "loans"
+                        "tickets"
                       ],
                       "properties": {
-                        "loans": {
+                        "tickets": {
                           "type": "array",
                           "items": {
-                            "$ref": "#/components/schemas/Loan"
+                            "$ref": "#/components/schemas/Ticket"
                           }
                         }
                       },
@@ -624,35 +391,32 @@
             "$ref": "#/components/responses/ServerError"
           }
         }
-      }
-    },
-    "/api/receipt": {
-      "get": {
-        "operationId": "getReceipt",
+      },
+      "post": {
+        "operationId": "claimTicket",
         "tags": [
-          "Loans"
+          "Tickets"
         ],
-        "summary": "Get a receipt for one of the caller's loans",
+        "summary": "Claim a ticket",
+        "description": "Takes the seat held for the caller if there is one, otherwise a free one.",
         "security": [
           {
             "session": []
           }
         ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "description": "Loan id."
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventRef"
+              }
+            }
           }
-        ],
+        },
         "responses": {
-          "200": {
-            "description": "The receipt.",
+          "201": {
+            "description": "The new ticket.",
             "content": {
               "application/json": {
                 "schema": {
@@ -664,11 +428,24 @@
                     "data": {
                       "type": "object",
                       "required": [
-                        "receipt"
+                        "ticketId",
+                        "eventId",
+                        "seatsFree",
+                        "fromHold"
                       ],
                       "properties": {
-                        "receipt": {
-                          "$ref": "#/components/schemas/Receipt"
+                        "ticketId": {
+                          "type": "integer"
+                        },
+                        "eventId": {
+                          "type": "integer"
+                        },
+                        "seatsFree": {
+                          "type": "integer"
+                        },
+                        "fromHold": {
+                          "type": "boolean",
+                          "description": "True when the seat was being held for the caller from the waitlist."
                         }
                       },
                       "additionalProperties": false
@@ -700,7 +477,17 @@
             }
           },
           "404": {
-            "description": "`not_found`. No such loan, or it belongs to someone else.",
+            "description": "`not_found`. No such event, or it was taken down.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sold_out`, `already_claimed` or `event_started`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -715,21 +502,32 @@
         }
       }
     },
-    "/api/reservations": {
+    "/api/tickets/{id}": {
       "get": {
-        "operationId": "listMyReservations",
+        "operationId": "getTicket",
         "tags": [
-          "Waitlist"
+          "Tickets"
         ],
-        "summary": "List the caller's open reservations",
+        "summary": "Get one of the caller's tickets",
         "security": [
           {
             "session": []
           }
         ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Held copies first, then places in line.",
+            "description": "The ticket and the name on it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -741,13 +539,196 @@
                     "data": {
                       "type": "object",
                       "required": [
-                        "reservations"
+                        "ticket"
                       ],
                       "properties": {
-                        "reservations": {
+                        "ticket": {
+                          "$ref": "#/components/schemas/NamedTicket"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_request`. The id is not a positive integer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`. There is no valid session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`. No such ticket, or it belongs to someone else.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "cancelTicket",
+        "tags": [
+          "Tickets"
+        ],
+        "summary": "Cancel a ticket",
+        "description": "The seat is held for the first person in line, or becomes free. Repeating the request never frees a second seat.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ticket is cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "ticketId",
+                        "eventId",
+                        "seatsFree"
+                      ],
+                      "properties": {
+                        "ticketId": {
+                          "type": "integer"
+                        },
+                        "eventId": {
+                          "type": "integer"
+                        },
+                        "seatsFree": {
+                          "type": "integer",
+                          "description": "Stays the same when the seat went to the waitlist."
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_request`. The id is not a positive integer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`. There is no valid session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`. No such ticket, or it belongs to someone else.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`already_cancelled` or `event_started`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/waitlist": {
+      "get": {
+        "operationId": "listMyWaitlist",
+        "tags": [
+          "Waitlist"
+        ],
+        "summary": "List the caller's open places in line",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Held seats first, then by event date.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "entries"
+                      ],
+                      "properties": {
+                        "entries": {
                           "type": "array",
                           "items": {
-                            "$ref": "#/components/schemas/Reservation"
+                            "$ref": "#/components/schemas/WaitlistEntry"
                           }
                         }
                       },
@@ -779,8 +760,7 @@
         "tags": [
           "Waitlist"
         ],
-        "summary": "Join the waitlist for a title",
-        "description": "Only possible while no copy is on the shelf.",
+        "summary": "Join the waitlist of a sold-out event",
         "security": [
           {
             "session": []
@@ -791,7 +771,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/BookId"
+                "$ref": "#/components/schemas/EventRef"
               }
             }
           }
@@ -810,19 +790,20 @@
                     "data": {
                       "type": "object",
                       "required": [
-                        "reservationId",
-                        "bookId",
+                        "entryId",
+                        "eventId",
                         "position"
                       ],
                       "properties": {
-                        "reservationId": {
+                        "entryId": {
                           "type": "integer"
                         },
-                        "bookId": {
+                        "eventId": {
                           "type": "integer"
                         },
                         "position": {
-                          "type": "integer"
+                          "type": "integer",
+                          "minimum": 1
                         }
                       },
                       "additionalProperties": false
@@ -854,7 +835,7 @@
             }
           },
           "404": {
-            "description": "`not_found`. No such title.",
+            "description": "`not_found`. No such event, or it was taken down.",
             "content": {
               "application/json": {
                 "schema": {
@@ -864,7 +845,7 @@
             }
           },
           "409": {
-            "description": "`copy_available`: borrow it instead. `already_borrowed`: the caller has this title out. `already_waiting`.",
+            "description": "`seat_available`, `already_claimed`, `already_waiting` or `event_started`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -879,13 +860,13 @@
         }
       }
     },
-    "/api/reservations/{id}": {
+    "/api/waitlist/{id}": {
       "delete": {
         "operationId": "leaveWaitlist",
         "tags": [
           "Waitlist"
         ],
-        "summary": "Leave the waitlist or give up a held copy",
+        "summary": "Leave the waitlist or give up a held seat",
         "security": [
           {
             "session": []
@@ -904,7 +885,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The reservation is closed. A held copy goes to the next person in line.",
+            "description": "The place is closed. A held seat goes to the next person.",
             "content": {
               "application/json": {
                 "schema": {
@@ -916,14 +897,14 @@
                     "data": {
                       "type": "object",
                       "required": [
-                        "reservationId",
-                        "bookId"
+                        "entryId",
+                        "eventId"
                       ],
                       "properties": {
-                        "reservationId": {
+                        "entryId": {
                           "type": "integer"
                         },
-                        "bookId": {
+                        "eventId": {
                           "type": "integer"
                         }
                       },
@@ -936,7 +917,7 @@
             }
           },
           "400": {
-            "description": "`invalid_request`. `details` names each field that was wrong.",
+            "description": "`invalid_request`. The id is not a positive integer.",
             "content": {
               "application/json": {
                 "schema": {
@@ -956,7 +937,7 @@
             }
           },
           "404": {
-            "description": "`not_found`. No such reservation, or it belongs to someone else.",
+            "description": "`not_found`. No such place in line, or it belongs to someone else.",
             "content": {
               "application/json": {
                 "schema": {
@@ -987,22 +968,21 @@
         "tags": [
           "Accounts"
         ],
-        "summary": "Create a borrower account",
-        "description": "The role is always `student`. A `role` in the body is ignored.",
+        "summary": "Create an account",
         "security": [],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SignupRequest"
+                "$ref": "#/components/schemas/NewAccount"
               }
             }
           }
         },
         "responses": {
           "201": {
-            "description": "The new account.",
+            "description": "The new account. Its role is always `attendee`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1014,10 +994,10 @@
                     "data": {
                       "type": "object",
                       "required": [
-                        "user"
+                        "account"
                       ],
                       "properties": {
-                        "user": {
+                        "account": {
                           "type": "object",
                           "required": [
                             "id",
@@ -1032,7 +1012,8 @@
                               "type": "string"
                             },
                             "email": {
-                              "type": "string"
+                              "type": "string",
+                              "format": "email"
                             }
                           },
                           "additionalProperties": false
@@ -1079,12 +1060,12 @@
         "type": "apiKey",
         "in": "cookie",
         "name": "next-auth.session-token",
-        "description": "Set by signing in. The name has a `__Secure-` prefix over HTTPS."
+        "description": "Set by signing in through NextAuth. Over HTTPS the name starts with `__Secure-`."
       }
     },
     "responses": {
       "ServerError": {
-        "description": "`internal_error`. Details are logged, never returned.",
+        "description": "`internal_error`. The cause is logged, not returned.",
         "content": {
           "application/json": {
             "schema": {
@@ -1095,260 +1076,18 @@
       }
     },
     "schemas": {
-      "Error": {
-        "type": "object",
-        "required": [
-          "error"
-        ],
-        "properties": {
-          "error": {
-            "type": "object",
-            "required": [
-              "code",
-              "message"
-            ],
-            "properties": {
-              "code": {
-                "type": "string",
-                "description": "Stable identifier to branch on."
-              },
-              "message": {
-                "type": "string",
-                "description": "Text that can be shown to a person."
-              },
-              "details": {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "string"
-                }
-              }
-            },
-            "additionalProperties": false
-          }
-        },
-        "additionalProperties": false
-      },
-      "BookId": {
-        "type": "object",
-        "required": [
-          "bookId"
-        ],
-        "properties": {
-          "bookId": {
-            "type": "integer",
-            "minimum": 1
-          }
-        },
-        "additionalProperties": false
-      },
-      "ReturnRequest": {
-        "type": "object",
-        "required": [
-          "borrowingId"
-        ],
-        "properties": {
-          "borrowingId": {
-            "type": "integer",
-            "minimum": 1
-          }
-        },
-        "additionalProperties": false
-      },
-      "SignupRequest": {
-        "type": "object",
-        "required": [
-          "name",
-          "email",
-          "password"
-        ],
-        "properties": {
-          "name": {
-            "type": "string",
-            "maxLength": 255
-          },
-          "email": {
-            "type": "string",
-            "format": "email"
-          },
-          "password": {
-            "type": "string",
-            "minLength": 8,
-            "maxLength": 72
-          }
-        },
-        "additionalProperties": false
-      },
-      "NewBook": {
-        "type": "object",
-        "required": [
-          "title",
-          "author",
-          "totalCopies"
-        ],
-        "properties": {
-          "title": {
-            "type": "string"
-          },
-          "author": {
-            "type": "string"
-          },
-          "totalCopies": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 10000
-          },
-          "isbn": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "publisher": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "publicationYear": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "description": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "location": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "categoryId": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          }
-        },
-        "additionalProperties": false
-      },
-      "Book": {
+      "Event": {
         "type": "object",
         "required": [
           "id",
           "title",
-          "author",
-          "isbn",
-          "publisher",
-          "publicationYear",
+          "host",
+          "venue",
           "description",
-          "coverImage",
-          "totalCopies",
-          "availableCopies",
+          "startsAt",
+          "capacity",
+          "seatsFree",
           "categoryId",
-          "location",
-          "isActive",
-          "createdAt",
-          "updatedAt"
-        ],
-        "properties": {
-          "id": {
-            "type": "integer"
-          },
-          "title": {
-            "type": "string"
-          },
-          "author": {
-            "type": "string"
-          },
-          "isbn": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "publisher": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "publicationYear": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "description": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "coverImage": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "totalCopies": {
-            "type": "integer"
-          },
-          "availableCopies": {
-            "type": "integer",
-            "description": "Copies on the shelf. Excludes copies held for the waitlist."
-          },
-          "categoryId": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "location": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "isActive": {
-            "type": "boolean"
-          },
-          "createdAt": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "updatedAt": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          }
-        },
-        "additionalProperties": false
-      },
-      "BookSummary": {
-        "type": "object",
-        "required": [
-          "id",
-          "title",
-          "author",
-          "isbn",
-          "publisher",
-          "publicationYear",
-          "description",
-          "totalCopies",
-          "availableCopies",
-          "categoryId",
-          "location",
-          "createdAt",
           "categoryName"
         ],
         "properties": {
@@ -1358,26 +1097,11 @@
           "title": {
             "type": "string"
           },
-          "author": {
+          "host": {
             "type": "string"
           },
-          "isbn": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "publisher": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "publicationYear": {
-            "type": [
-              "integer",
-              "null"
-            ]
+          "venue": {
+            "type": "string"
           },
           "description": {
             "type": [
@@ -1385,31 +1109,24 @@
               "null"
             ]
           },
-          "totalCopies": {
-            "type": "integer"
+          "startsAt": {
+            "type": "string",
+            "format": "date-time"
           },
-          "availableCopies": {
+          "capacity": {
             "type": "integer",
-            "description": "Copies on the shelf. Excludes copies held for the waitlist."
+            "minimum": 1
+          },
+          "seatsFree": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Seats with no ticket and no hold."
           },
           "categoryId": {
             "type": [
               "integer",
               "null"
             ]
-          },
-          "location": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "createdAt": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
           },
           "categoryName": {
             "type": [
@@ -1424,8 +1141,7 @@
         "type": "object",
         "required": [
           "id",
-          "name",
-          "description"
+          "name"
         ],
         "properties": {
           "id": {
@@ -1433,111 +1149,154 @@
           },
           "name": {
             "type": "string"
-          },
-          "description": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "createdAt": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
           }
         },
         "additionalProperties": false
       },
-      "Loan": {
+      "Ticket": {
         "type": "object",
         "required": [
           "id",
-          "bookId",
-          "borrowedAt",
-          "dueDate",
-          "returnedAt",
           "status",
-          "bookTitle",
-          "bookAuthor",
-          "categoryName"
+          "claimedAt",
+          "cancelledAt",
+          "eventId",
+          "eventTitle",
+          "host",
+          "venue",
+          "startsAt"
         ],
         "properties": {
           "id": {
             "type": "integer"
-          },
-          "bookId": {
-            "type": "integer"
-          },
-          "borrowedAt": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "dueDate": {
-            "type": "string",
-            "format": "date"
-          },
-          "returnedAt": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
           },
           "status": {
             "enum": [
-              "borrowed",
-              "returned"
+              "active",
+              "cancelled"
             ]
           },
-          "bookTitle": {
-            "type": "string"
+          "claimedAt": {
+            "type": "string",
+            "format": "date-time"
           },
-          "bookAuthor": {
-            "type": "string"
-          },
-          "categoryName": {
+          "cancelledAt": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "format": "date-time"
+          },
+          "eventId": {
+            "type": "integer"
+          },
+          "eventTitle": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "venue": {
+            "type": "string"
+          },
+          "startsAt": {
+            "type": "string",
+            "format": "date-time"
           }
         },
         "additionalProperties": false
       },
-      "Reservation": {
+      "NamedTicket": {
         "type": "object",
         "required": [
           "id",
-          "bookId",
-          "bookTitle",
-          "bookAuthor",
           "status",
-          "position",
-          "reservedAt",
-          "expiresAt"
+          "claimedAt",
+          "cancelledAt",
+          "eventId",
+          "eventTitle",
+          "host",
+          "venue",
+          "startsAt",
+          "holder"
         ],
         "properties": {
           "id": {
             "type": "integer"
           },
-          "bookId": {
+          "status": {
+            "enum": [
+              "active",
+              "cancelled"
+            ]
+          },
+          "claimedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cancelledAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "eventId": {
             "type": "integer"
           },
-          "bookTitle": {
+          "eventTitle": {
             "type": "string"
           },
-          "bookAuthor": {
+          "host": {
             "type": "string"
+          },
+          "venue": {
+            "type": "string"
+          },
+          "startsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "holder": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WaitlistEntry": {
+        "type": "object",
+        "required": [
+          "id",
+          "eventId",
+          "eventTitle",
+          "venue",
+          "startsAt",
+          "status",
+          "position",
+          "joinedAt",
+          "holdExpiresAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "eventId": {
+            "type": "integer"
+          },
+          "eventTitle": {
+            "type": "string"
+          },
+          "venue": {
+            "type": "string"
+          },
+          "startsAt": {
+            "type": "string",
+            "format": "date-time"
           },
           "status": {
             "enum": [
               "waiting",
-              "ready"
+              "held"
             ]
           },
           "position": {
@@ -1545,103 +1304,137 @@
               "integer",
               "null"
             ],
-            "description": "1 is next in line. Null once a copy is held."
+            "description": "1 is next in line. Null once a seat is held."
           },
-          "reservedAt": {
+          "joinedAt": {
             "type": "string",
             "format": "date-time"
           },
-          "expiresAt": {
+          "holdExpiresAt": {
             "type": [
               "string",
               "null"
             ],
-            "format": "date-time",
-            "description": "When the hold runs out. Null while waiting."
+            "format": "date-time"
           }
         },
         "additionalProperties": false
       },
-      "Receipt": {
+      "EventRef": {
         "type": "object",
         "required": [
-          "loanId",
-          "borrowedAt",
-          "dueDate",
-          "returnedAt",
-          "status",
-          "book",
-          "borrower"
+          "eventId"
         ],
         "properties": {
-          "loanId": {
-            "type": "integer"
-          },
-          "borrowedAt": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "dueDate": {
+          "eventId": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "NewAccount": {
+        "type": "object",
+        "required": [
+          "name",
+          "email",
+          "password"
+        ],
+        "properties": {
+          "name": {
             "type": "string",
-            "format": "date"
+            "maxLength": 255
           },
-          "returnedAt": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 255
           },
-          "status": {
-            "enum": [
-              "borrowed",
-              "returned"
-            ]
-          },
-          "book": {
+          "password": {
+            "type": "string",
+            "minLength": 8,
+            "description": "At most 72 bytes, the most bcrypt reads."
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
             "type": "object",
             "required": [
-              "title",
-              "author",
-              "isbn"
+              "code",
+              "message"
             ],
             "properties": {
-              "title": {
+              "code": {
                 "type": "string"
               },
-              "author": {
+              "message": {
                 "type": "string"
               },
-              "isbn": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            },
-            "additionalProperties": false
-          },
-          "borrower": {
-            "type": "object",
-            "required": [
-              "name",
-              "email"
-            ],
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "email": {
-                "type": "string"
+              "details": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
               }
             },
             "additionalProperties": false
           }
         },
         "additionalProperties": false
+      },
+      "NewEvent": {
+        "type": "object",
+        "required": [
+          "title",
+          "host",
+          "venue",
+          "startsAt",
+          "capacity"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "host": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "venue": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "startsAt": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}$",
+            "examples": [
+              "2027-03-14T19:30"
+            ],
+            "description": "Toronto wall-clock time, in the future."
+          },
+          "capacity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000
+          },
+          "categoryId": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
       }
     }
   }

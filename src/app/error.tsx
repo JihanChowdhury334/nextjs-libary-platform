@@ -2,12 +2,10 @@
 
 import { useEffect } from "react";
 import Link from "next/link";
-import { AlertTriangle } from "lucide-react";
 
 /**
- * Last line of defence for the UI. A visitor sees a sentence and a way out; the
- * digest is shown so a report can be matched to a server log line, and the
- * message itself is never rendered.
+ * Last line of defence for the UI. The digest lets a report be matched to a
+ * server log line; the error message itself is never shown.
  */
 export default function Error({
   error,
@@ -21,30 +19,19 @@ export default function Error({
   }, [error]);
 
   return (
-    <div className="page-shell">
-      <div className="page-glow" aria-hidden="true" />
-      <div className="page-body">
-        <div className="card mx-auto flex max-w-lg flex-col items-center gap-3 py-14 text-center" role="alert">
-          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--color-danger)_15%,transparent)] text-[var(--color-danger)]">
-            <AlertTriangle className="h-6 w-6" aria-hidden="true" />
-          </div>
-          <h1 className="heading-2">Something went wrong</h1>
-          <p className="text-muted max-w-sm">
-            This page could not be loaded. The error has been logged.
-          </p>
-          {error.digest && (
-            <p className="text-subtle font-mono text-[length:var(--text-micro)]">
-              Reference: {error.digest}
-            </p>
-          )}
-          <div className="mt-2 flex flex-wrap justify-center gap-3">
-            <button type="button" onClick={reset} className="btn btn-primary">
-              Try again
-            </button>
-            <Link href="/books" className="btn btn-secondary">
-              Back to the catalogue
-            </Link>
-          </div>
+    <div className="page">
+      <div className="panel flex flex-col items-start gap-4 py-10 sm:px-8" role="alert">
+        <h1 className="heading-2">This page could not be loaded</h1>
+        <p className="text-[var(--color-ink-muted)]">
+          The error has been logged.{error.digest && ` Reference: ${error.digest}`}
+        </p>
+        <div className="flex flex-wrap gap-3">
+          <button type="button" onClick={reset} className="btn btn-primary">
+            Try again
+          </button>
+          <Link href="/events" className="btn btn-secondary">
+            See all events
+          </Link>
         </div>
       </div>
     </div>

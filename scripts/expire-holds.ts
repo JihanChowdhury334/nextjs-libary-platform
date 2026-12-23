@@ -1,6 +1,6 @@
 /**
  * Passes on every waitlist hold that has run out. The app already does this for
- * any title it touches; run this from a scheduler so that a title nobody opens
+ * any event it touches; run this from a scheduler so that an event nobody opens
  * still moves along.
  *
  *   npm run db:expire-holds

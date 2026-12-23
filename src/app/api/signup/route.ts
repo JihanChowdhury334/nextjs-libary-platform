@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import bcrypt from "bcrypt";
 import { db } from "@/db";
-import { users } from "@/db/schema";
+import { accounts } from "@/db/schema";
 import { parseSignup } from "@/lib/validation";
 import { badRequest, fail, ok, readJson, serverError } from "@/lib/api";
 import { isUniqueViolation } from "@/lib/db-errors";
@@ -17,19 +17,19 @@ export async function POST(request: NextRequest) {
     if (!parsed.ok) return badRequest("Invalid signup details.", parsed.errors);
 
     const { name, email, password } = parsed.value;
-    const hashed = await bcrypt.hash(password, BCRYPT_ROUNDS);
+    const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
 
     try {
       // Role is fixed server-side. Self-service signup can never mint staff;
       // promoting an account is a database operation, by design.
       const [created] = await db
-        .insert(users)
-        .values({ name, email, password: hashed, role: "student" })
-        .returning({ id: users.id, name: users.name, email: users.email });
+        .insert(accounts)
+        .values({ name, email, passwordHash, role: "attendee" })
+        .returning({ id: accounts.id, name: accounts.name, email: accounts.email });
 
-      return ok({ user: created }, 201);
+      return ok({ account: created }, 201);
     } catch (error) {
-      if (isUniqueViolation(error, "users_email_unique")) {
+      if (isUniqueViolation(error, "accounts_email_unique")) {
         return fail(409, "email_taken", "An account with that email already exists.");
       }
       throw error;

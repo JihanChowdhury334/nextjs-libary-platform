@@ -5,32 +5,43 @@ import addFormats from "ajv-formats";
 import bcrypt from "bcrypt";
 import { sql } from "drizzle-orm";
 import { db } from "../src/db";
-import { books, categories, users } from "../src/db/schema";
+import { accounts, eventCategories, events } from "../src/db/schema";
 
 export const PASSWORD = "correct-horse-battery";
 
-/** Starts from an empty library with three borrowers, a librarian and two titles. */
-export async function seedLibrary() {
-  await db.execute(sql`truncate table ${users}, ${books}, ${categories} restart identity cascade`);
+/** Starts from three attendees, an organizer and two events, one with a single seat. */
+export async function seedBoxOffice() {
+  await db.execute(
+    sql`truncate table ${accounts}, ${events}, ${eventCategories} restart identity cascade`
+  );
 
-  const password = await bcrypt.hash(PASSWORD, 4);
-  await db.insert(users).values(
-    ["Ana", "Ben", "Cy"]
-      .map((name) => ({ name, email: `${name.toLowerCase()}@test.local`, password, role: "student" }))
-      .concat({ name: "Lib", email: "lib@test.local", password, role: "librarian" })
+  const passwordHash = await bcrypt.hash(PASSWORD, 4);
+  await db.insert(accounts).values(
+    ["Ana", "Ben", "Cy", "Org"].map((name) => ({
+      name,
+      email: `${name.toLowerCase()}@test.local`,
+      passwordHash,
+      role: name === "Org" ? "organizer" : "attendee",
+    }))
   );
 
   const [category] = await db
-    .insert(categories)
-    .values({ name: "Computer Science" })
-    .returning({ id: categories.id });
+    .insert(eventCategories)
+    .values({ name: "Music" })
+    .returning({ id: eventCategories.id });
+  const shared = {
+    host: "A. Host",
+    venue: "Test Hall",
+    categoryId: category.id,
+    startsAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+  };
   const [scarce, plentiful] = await db
-    .insert(books)
+    .insert(events)
     .values([
-      { title: "The Only Copy", author: "A. Writer", totalCopies: 1, availableCopies: 1, categoryId: category.id },
-      { title: "Plenty To Go Round", author: "B. Writer", totalCopies: 5, availableCopies: 5, categoryId: category.id },
+      { ...shared, title: "The Only Seat", capacity: 1, seatsFree: 1 },
+      { ...shared, title: "Room For Everyone", capacity: 50, seatsFree: 50 },
     ])
-    .returning({ id: books.id });
+    .returning({ id: events.id });
   return { scarceId: scarce.id, plentifulId: plentiful.id };
 }
 
@@ -39,7 +50,7 @@ export async function signInViaForm(page: Page, name: string) {
   await page.getByLabel("Email").fill(`${name.toLowerCase()}@test.local`);
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("main").getByRole("button", { name: "Sign in" }).click();
-  await page.waitForURL("**/books");
+  await page.waitForURL("**/events");
 }
 
 /** Signs in over HTTP; the context keeps the session cookie. */

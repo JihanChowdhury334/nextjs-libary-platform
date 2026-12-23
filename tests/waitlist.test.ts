@@ -2,239 +2,219 @@ import test, { after, beforeEach, describe } from "node:test";
 import assert from "node:assert/strict";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { books, reservations } from "@/db/schema";
+import { events, waitlistEntries } from "@/db/schema";
 import { pgErrorOf } from "@/lib/db-errors";
-import { borrowBook, returnBook } from "@/lib/loans";
+import { cancelTicket, claimTicket } from "@/lib/tickets";
 import {
   HOLD_HOURS,
   joinWaitlist,
   leaveWaitlist,
-  openReservations,
+  openEntries,
   sweepExpiredHolds,
 } from "@/lib/waitlist";
 import {
-  availableCopies,
+  HOUR,
+  NOW,
+  STARTS_AT,
+  assertSeatsAddUp,
   closePool,
-  createBook,
-  createUsers,
+  createAccounts,
+  createEvent,
+  must,
+  reasonOf,
   resetDatabase,
+  seatsFreeAt,
 } from "./helpers.ts";
 
-const HOUR = 60 * 60 * 1000;
-const NOW = new Date("2027-01-04T09:00:00Z");
-const AFTER_HOLD = new Date(NOW.getTime() + HOLD_HOURS * HOUR + 1);
+const AFTER_HOLD = new Date(NOW.getTime() + HOLD_HOURS * HOUR);
 
+beforeEach(resetDatabase);
 after(closePool);
 
-/** Unwraps an `{ ok: true }` result, failing the test with the reason otherwise. */
-function must<T extends { ok: boolean }>(result: T): Extract<T, { ok: true }> {
-  assert.ok(result.ok, `expected success, got ${JSON.stringify(result)}`);
-  return result as Extract<T, { ok: true }>;
+async function entry(id: number) {
+  const [row] = await db.select().from(waitlistEntries).where(eq(waitlistEntries.id, id));
+  return row;
 }
-
-function reasonOf(result: { ok: boolean; reason?: string }): string | undefined {
-  assert.equal(result.ok, false, `expected a refusal, got ${JSON.stringify(result)}`);
-  return result.reason;
-}
-
-async function statusOf(reservationId: number): Promise<string> {
-  const [row] = await db
-    .select({ status: reservations.status })
-    .from(reservations)
-    .where(eq(reservations.id, reservationId));
-  return row.status;
-}
-
-/** Every copy is on the shelf, on loan or on hold, and nobody waits while one is free. */
-async function assertCopiesAddUp() {
-  const { rows } = await db.execute<{
-    id: number;
-    total: number;
-    shelf: number;
-    loans: number;
-    held: number;
-    waiting: number;
-  }>(sql`
-    select b.id, b.total_copies as total, b.available_copies as shelf,
-      (select count(*)::int from borrowings l where l.book_id = b.id and l.status = 'borrowed') as loans,
-      (select count(*)::int from reservations r where r.book_id = b.id and r.status = 'ready') as held,
-      (select count(*)::int from reservations r where r.book_id = b.id and r.status = 'waiting') as waiting
-    from books b`);
-  for (const row of rows) {
-    assert.equal(row.shelf + row.loans + row.held, row.total, `copies lost: ${JSON.stringify(row)}`);
-    assert.ok(row.shelf === 0 || row.waiting === 0, `queue skipped: ${JSON.stringify(row)}`);
-  }
-}
+const statusOf = async (id: number) => (await entry(id)).status;
 
 describe("waitlist", () => {
-  let bookId: number;
+  let eventId: number;
   let holder: number;
   let first: number;
   let second: number;
   let stranger: number;
-  let loanId: number;
+  let ticketId: number;
 
-  // One copy, already out on loan to `holder`.
+  // One seat, and `holder` has the ticket.
   beforeEach(async () => {
-    await resetDatabase();
-    bookId = await createBook({ title: "The Only Copy", copies: 1 });
-    [holder, first, second, stranger] = await createUsers(4);
-    loanId = must(await borrowBook(holder, bookId, NOW)).borrowingId;
+    eventId = await createEvent(1);
+    [holder, first, second, stranger] = await createAccounts(4);
+    ticketId = must(await claimTicket(holder, eventId, NOW)).ticketId;
   });
 
-  test("a returned copy is held for the first in line, not put on the shelf", async () => {
-    const a = must(await joinWaitlist(first, bookId, NOW));
-    const b = must(await joinWaitlist(second, bookId, NOW));
+  test("a freed seat is held for the first in line, not put back on sale", async () => {
+    const a = must(await joinWaitlist(first, eventId, NOW));
+    const b = must(await joinWaitlist(second, eventId, NOW));
     assert.deepEqual([a.position, b.position], [1, 2]);
 
-    assert.equal(must(await returnBook(holder, loanId, NOW)).availableCopies, 0);
-
-    assert.equal(await statusOf(a.reservationId), "ready");
-    assert.equal(await statusOf(b.reservationId), "waiting");
+    assert.equal(must(await cancelTicket(holder, ticketId, NOW)).seatsFree, 0);
+    assert.equal(await statusOf(a.entryId), "held");
+    assert.equal(await statusOf(b.entryId), "waiting");
     // Neither someone new nor the next in line can take it.
-    assert.equal(reasonOf(await borrowBook(stranger, bookId, NOW)), "unavailable");
-    assert.equal(reasonOf(await borrowBook(second, bookId, NOW)), "unavailable");
+    assert.equal(reasonOf(await claimTicket(stranger, eventId, NOW)), "sold_out");
+    assert.equal(reasonOf(await claimTicket(second, eventId, NOW)), "sold_out");
 
-    const loan = must(await borrowBook(first, bookId, NOW));
-    assert.equal(loan.fromHold, true);
-    assert.equal(await statusOf(a.reservationId), "fulfilled");
-    await assertCopiesAddUp();
+    assert.equal(must(await claimTicket(first, eventId, NOW)).fromHold, true);
+    assert.equal(await statusOf(a.entryId), "claimed");
+    await assertSeatsAddUp();
   });
 
-  test("a hold that runs out passes to the next in line, then back to the shelf", async () => {
-    const a = must(await joinWaitlist(first, bookId, NOW));
-    const b = must(await joinWaitlist(second, bookId, NOW));
-    must(await returnBook(holder, loanId, NOW));
+  test("a hold that runs out passes to the next in line, then back on sale", async () => {
+    const a = must(await joinWaitlist(first, eventId, NOW));
+    const b = must(await joinWaitlist(second, eventId, NOW));
+    must(await cancelTicket(holder, ticketId, NOW));
 
-    assert.equal(await sweepExpiredHolds(new Date(AFTER_HOLD.getTime() - 2)), 0, "one ms early");
+    assert.equal(await sweepExpiredHolds(new Date(AFTER_HOLD.getTime() - 1)), 0, "one ms early");
     assert.equal(await sweepExpiredHolds(AFTER_HOLD), 1);
-    assert.equal(await statusOf(a.reservationId), "expired");
-    assert.equal(await statusOf(b.reservationId), "ready");
+    assert.equal(await statusOf(a.entryId), "expired");
+    assert.equal(await statusOf(b.entryId), "held");
 
     // The second hold gets its own full window rather than what was left.
     assert.equal(await sweepExpiredHolds(AFTER_HOLD), 0);
-    await sweepExpiredHolds(new Date(AFTER_HOLD.getTime() + HOLD_HOURS * HOUR));
-    assert.equal(await statusOf(b.reservationId), "expired");
-    assert.equal(await availableCopies(bookId), 1);
-    await assertCopiesAddUp();
+    assert.equal(await sweepExpiredHolds(new Date(AFTER_HOLD.getTime() + HOLD_HOURS * HOUR)), 1);
+    assert.equal(await seatsFreeAt(eventId), 1);
+    await assertSeatsAddUp();
   });
 
-  test("an expired hold cannot be collected, even if no sweep has run", async () => {
-    must(await joinWaitlist(first, bookId, NOW));
-    const b = must(await joinWaitlist(second, bookId, NOW));
-    must(await returnBook(holder, loanId, NOW));
+  test("an expired hold cannot be used, even if no sweep has run", async () => {
+    must(await joinWaitlist(first, eventId, NOW));
+    const b = must(await joinWaitlist(second, eventId, NOW));
+    must(await cancelTicket(holder, ticketId, NOW));
 
-    assert.equal(reasonOf(await borrowBook(first, bookId, AFTER_HOLD)), "unavailable");
-    assert.equal(await statusOf(b.reservationId), "ready", "the refused borrow still moved the queue on");
-    await assertCopiesAddUp();
+    assert.equal(reasonOf(await claimTicket(first, eventId, AFTER_HOLD)), "sold_out");
+    assert.equal(await statusOf(b.entryId), "held", "the refused claim still moved the queue on");
+    await assertSeatsAddUp();
   });
 
-  test("giving up a held copy hands it on; giving up a place does not", async () => {
-    const a = must(await joinWaitlist(first, bookId, NOW));
-    const b = must(await joinWaitlist(second, bookId, NOW));
-    const c = must(await joinWaitlist(stranger, bookId, NOW));
-    must(await leaveWaitlist(second, b.reservationId, NOW));
-    assert.equal(await availableCopies(bookId), 0);
+  test("a hold never outlasts the start of the event", async () => {
+    const a = must(await joinWaitlist(first, eventId, NOW));
+    const b = must(await joinWaitlist(second, eventId, NOW));
+    const anHourBefore = new Date(STARTS_AT.getTime() - HOUR);
+    must(await cancelTicket(holder, ticketId, anHourBefore));
+    assert.deepEqual((await entry(a.entryId)).holdExpiresAt, STARTS_AT);
 
-    must(await returnBook(holder, loanId, NOW));
-    must(await leaveWaitlist(first, a.reservationId, NOW));
-    assert.equal(await statusOf(c.reservationId), "ready");
-    assert.equal(reasonOf(await leaveWaitlist(first, a.reservationId, NOW)), "already_closed");
-    await assertCopiesAddUp();
+    // Too late for anyone else to use it, so it is not offered on.
+    assert.equal(await sweepExpiredHolds(STARTS_AT), 1);
+    assert.equal(await statusOf(b.entryId), "waiting");
+    assert.equal(await seatsFreeAt(eventId), 1);
+  });
+
+  test("giving up a held seat hands it on; giving up a place does not", async () => {
+    const a = must(await joinWaitlist(first, eventId, NOW));
+    const b = must(await joinWaitlist(second, eventId, NOW));
+    const c = must(await joinWaitlist(stranger, eventId, NOW));
+    must(await leaveWaitlist(second, b.entryId, NOW));
+    assert.equal(await seatsFreeAt(eventId), 0);
+
+    must(await cancelTicket(holder, ticketId, NOW));
+    must(await leaveWaitlist(first, a.entryId, NOW));
+    assert.equal(await statusOf(c.entryId), "held");
+    assert.equal(reasonOf(await leaveWaitlist(first, a.entryId, NOW)), "already_closed");
+    await assertSeatsAddUp();
   });
 
   test("joining is refused when it makes no sense", async () => {
-    assert.equal(reasonOf(await joinWaitlist(holder, bookId, NOW)), "already_borrowed");
-    assert.equal(reasonOf(await joinWaitlist(first, 999_999, NOW)), "book_not_found");
+    assert.equal(reasonOf(await joinWaitlist(holder, eventId, NOW)), "already_claimed");
+    assert.equal(reasonOf(await joinWaitlist(first, 999_999, NOW)), "event_not_found");
+    assert.equal(reasonOf(await joinWaitlist(first, eventId, STARTS_AT)), "event_started");
 
-    must(await joinWaitlist(first, bookId, NOW));
-    assert.equal(reasonOf(await joinWaitlist(first, bookId, NOW)), "already_waiting");
+    must(await joinWaitlist(first, eventId, NOW));
+    assert.equal(reasonOf(await joinWaitlist(first, eventId, NOW)), "already_waiting");
 
-    const onShelf = await createBook({ title: "On The Shelf", copies: 1 });
-    assert.equal(reasonOf(await joinWaitlist(first, onShelf, NOW)), "copy_available");
+    const roomy = await createEvent(1);
+    assert.equal(reasonOf(await joinWaitlist(first, roomy, NOW)), "seat_available");
   });
 
-  test("another borrower's reservation reports not_found and is left alone", async () => {
-    const a = must(await joinWaitlist(first, bookId, NOW));
-    assert.equal(reasonOf(await leaveWaitlist(second, a.reservationId, NOW)), "not_found");
-    assert.equal(await statusOf(a.reservationId), "waiting");
+  test("someone else's place in line reports not_found and is left alone", async () => {
+    const a = must(await joinWaitlist(first, eventId, NOW));
+    assert.equal(reasonOf(await leaveWaitlist(second, a.entryId, NOW)), "not_found");
+    assert.equal(await statusOf(a.entryId), "waiting");
   });
 
-  test("a borrower sees their position move up, and held copies first", async () => {
-    const other = await createBook({ title: "Another", copies: 1 });
-    must(await borrowBook(stranger, other, NOW));
-    must(await joinWaitlist(second, other, NOW));
-    must(await joinWaitlist(first, bookId, NOW));
-    must(await joinWaitlist(second, bookId, NOW));
+  test("people see their position move up, held seats first, and past events not at all", async () => {
+    const sooner = await createEvent(1, { title: "Sooner", startsAt: new Date(STARTS_AT.getTime() - HOUR) });
+    must(await claimTicket(stranger, sooner, NOW));
+    must(await joinWaitlist(second, sooner, NOW));
+    must(await joinWaitlist(first, eventId, NOW));
+    must(await joinWaitlist(second, eventId, NOW));
 
-    const view = async () =>
-      (await openReservations(second, NOW)).map((r) => [r.bookTitle, r.status, r.position]);
-    assert.deepEqual(await view(), [
-      ["Another", "waiting", 1],
-      ["The Only Copy", "waiting", 2],
-    ]);
+    const view = async (now = NOW) =>
+      (await openEntries(second, now)).map((e) => [e.eventTitle, e.status, e.position]);
+    assert.deepEqual(await view(), [["Sooner", "waiting", 1], ["Test Event", "waiting", 2]]);
 
-    must(await returnBook(holder, loanId, NOW));
-    assert.deepEqual((await view())[1], ["The Only Copy", "waiting", 1]);
+    must(await cancelTicket(holder, ticketId, NOW));
+    const taken = must(await claimTicket(first, eventId, NOW));
+    assert.deepEqual((await view())[1], ["Test Event", "waiting", 1]);
+    assert.deepEqual(await openEntries(first, NOW), [], "a claimed seat leaves the list");
 
-    must(await borrowBook(first, bookId, NOW));
-    const [relay] = await openReservations(first, NOW);
-    assert.equal(relay, undefined, "a collected hold leaves the list");
+    must(await cancelTicket(first, taken.ticketId, NOW));
+    assert.deepEqual((await view())[0], ["Test Event", "held", null]);
+    assert.deepEqual(await view(STARTS_AT), []);
   });
 
-  test("a withdrawn title can still be returned", async () => {
-    await db.update(books).set({ isActive: false }).where(eq(books.id, bookId));
-    must(await returnBook(holder, loanId, NOW));
-    assert.equal(await availableCopies(bookId), 1);
+  test("nobody is offered a seat at an event that was taken down", async () => {
+    const a = must(await joinWaitlist(first, eventId, NOW));
+    await db.update(events).set({ isListed: false }).where(eq(events.id, eventId));
+    must(await cancelTicket(holder, ticketId, NOW));
+    assert.equal(await statusOf(a.entryId), "waiting");
+    assert.equal(await seatsFreeAt(eventId), 1);
   });
 
   test("the database rejects a hold with no deadline", async () => {
     await assert.rejects(
-      () => db.insert(reservations).values({ userId: first, bookId, status: "ready" }),
-      (error: unknown) => pgErrorOf(error)?.constraint === "reservations_ready_has_expiry"
+      () => db.insert(waitlistEntries).values({ accountId: first, eventId, status: "held" }),
+      (error: unknown) => pgErrorOf(error)?.constraint === "waitlist_hold_has_deadline"
     );
   });
 });
 
 describe("waitlist under concurrency", () => {
-  beforeEach(resetDatabase);
+  test("20 people join at once and every place in line is distinct", async () => {
+    const eventId = await createEvent(1);
+    const [holder, ...queue] = await createAccounts(21);
+    must(await claimTicket(holder, eventId, NOW));
 
-  test("20 people join at once and every place in the queue is distinct", async () => {
-    const bookId = await createBook({ title: "Wanted", copies: 1 });
-    const [holder, ...queue] = await createUsers(21);
-    must(await borrowBook(holder, bookId));
-
-    const places = await Promise.all(queue.map((user) => joinWaitlist(user, bookId)));
+    const places = await Promise.all(queue.map((id) => joinWaitlist(id, eventId, NOW)));
     assert.deepEqual(
       places.map((p) => must(p).position).sort((a, b) => a - b),
       Array.from({ length: 20 }, (_, i) => i + 1)
     );
   });
 
-  test("returning and re-borrowing the same title at once never deadlocks", async () => {
-    // Before every path locked the book first, a return held the loan row and
-    // wanted the book while a borrow held the book and waited on the loan row's
-    // unique index entry. Postgres killed one of them with SQLSTATE 40P01.
-    const bookId = await createBook({ title: "Contended", copies: 5 });
-    const [user] = await createUsers(1);
+  test("cancelling and re-claiming the same event at once never deadlocks", async () => {
+    // Before every path locked the event first, a cancellation held the ticket
+    // row and wanted the event while a claim held the event and waited on the
+    // ticket's unique index entry. Postgres killed one of them with 40P01.
+    const eventId = await createEvent(5);
+    const [person] = await createAccounts(1);
 
     for (let round = 0; round < 50; round++) {
-      const loan = must(await borrowBook(user, bookId));
+      const { ticketId } = must(await claimTicket(person, eventId, NOW));
       await Promise.all([
-        returnBook(user, loan.borrowingId),
-        borrowBook(user, bookId),
-        borrowBook(user, bookId),
+        cancelTicket(person, ticketId, NOW),
+        claimTicket(person, eventId, NOW),
+        claimTicket(person, eventId, NOW),
       ]);
       // Leave the next round a clean slate, whichever way this one went.
       const { rows } = await db.execute<{ id: number }>(
-        sql`select id from borrowings where user_id = ${user} and status = 'borrowed'`
+        sql`select id from tickets where account_id = ${person} and status = 'active'`
       );
-      for (const { id } of rows) must(await returnBook(user, id));
+      for (const { id } of rows) must(await cancelTicket(person, id, NOW));
     }
-    assert.equal(await availableCopies(bookId), 5);
+    assert.equal(await seatsFreeAt(eventId), 5);
   });
 
-  test("600 random operations from 12 borrowers never lose or invent a copy", async (t) => {
+  test("600 random operations by 12 people never lose or invent a seat", async (t) => {
     // Seeded, so a failure can be replayed.
     let seed = Number(process.env.WAITLIST_SEED ?? 20270104);
     const random = () => {
@@ -243,14 +223,15 @@ describe("waitlist under concurrency", () => {
     };
     const pick = <T>(items: readonly T[]) => items[Math.floor(random() * items.length)];
 
-    const bookIds = [
-      await createBook({ title: "One", copies: 1 }),
-      await createBook({ title: "Two", copies: 2 }),
-      await createBook({ title: "Three", copies: 3 }),
+    const farOff = { startsAt: new Date(NOW.getTime() + 365 * 24 * HOUR) };
+    const eventIds = [
+      await createEvent(1, farOff),
+      await createEvent(2, farOff),
+      await createEvent(3, farOff),
     ];
-    const userIds = await createUsers(12);
-    const loans: { user: number; id: number }[] = [];
-    const queued: { user: number; id: number }[] = [];
+    const people = await createAccounts(12);
+    const claimed: { person: number; id: number }[] = [];
+    const queued: { person: number; id: number }[] = [];
     let clock = NOW.getTime();
     const seen: Record<string, number> = {};
     const note = (what: string) => (seen[what] = (seen[what] ?? 0) + 1);
@@ -261,39 +242,40 @@ describe("waitlist under concurrency", () => {
 
       await Promise.all(
         Array.from({ length: 20 }, async () => {
-          const user = pick(userIds);
-          const bookId = pick(bookIds);
+          const person = pick(people);
+          const eventId = pick(eventIds);
           const roll = random();
           if (roll < 0.4) {
-            const result = await borrowBook(user, bookId, now);
-            if (result.ok) loans.push({ user, id: result.borrowingId });
-            note(result.ok ? (result.fromHold ? "collected" : "borrowed") : result.reason);
+            const result = await claimTicket(person, eventId, now);
+            if (result.ok) claimed.push({ person, id: result.ticketId });
+            note(result.ok ? (result.fromHold ? "claimed a hold" : "claimed") : result.reason);
           } else if (roll < 0.65) {
-            const result = await joinWaitlist(user, bookId, now);
-            if (result.ok) queued.push({ user, id: result.reservationId });
+            const result = await joinWaitlist(person, eventId, now);
+            if (result.ok) queued.push({ person, id: result.entryId });
             note(result.ok ? "joined" : result.reason);
-          } else if (roll < 0.9 && loans.length > 0) {
-            const loan = pick(loans);
-            note((await returnBook(loan.user, loan.id, now)).ok ? "returned" : "already_returned");
+          } else if (roll < 0.9 && claimed.length > 0) {
+            const ticket = pick(claimed);
+            const result = await cancelTicket(ticket.person, ticket.id, now);
+            note(result.ok ? "cancelled" : result.reason);
           } else if (queued.length > 0) {
             const place = pick(queued);
-            note((await leaveWaitlist(place.user, place.id, now)).ok ? "left" : "already_closed");
+            const result = await leaveWaitlist(place.person, place.id, now);
+            note(result.ok ? "left" : result.reason);
           }
         })
       );
-      await assertCopiesAddUp();
+      await assertSeatsAddUp();
     }
 
     // Guards against the test quietly not exercising the interesting paths.
-    for (const outcome of ["borrowed", "collected", "joined", "returned", "left"]) {
+    for (const outcome of ["claimed", "claimed a hold", "joined", "cancelled", "left"]) {
       assert.ok(seen[outcome] > 0, `never saw "${outcome}": ${JSON.stringify(seen)}`);
     }
     const [{ n }] = await db
       .select({ n: sql<number>`count(*)::int` })
-      .from(reservations)
-      .where(eq(reservations.status, "expired"));
+      .from(waitlistEntries)
+      .where(eq(waitlistEntries.status, "expired"));
     assert.ok(n > 0, "no hold ever expired");
     t.diagnostic(`${JSON.stringify(seen)}, ${n} holds expired`);
-
   });
 });

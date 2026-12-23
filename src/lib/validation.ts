@@ -1,3 +1,5 @@
+import { fromLocalInput } from "@/lib/time";
+
 /**
  * A small structural validator. The routes need roughly a dozen rules; a
  * dependency would be more code to audit than this file is.
@@ -82,76 +84,50 @@ function requiredTrimmed(
   return trimmed;
 }
 
-export type BorrowInput = { bookId: number };
-
-export function parseBorrow(body: unknown): Parsed<BorrowInput> {
-  const errors = new FieldErrors();
+/** The body of both "claim a ticket" and "join the waitlist": `{ eventId }`. */
+export function parseEventRef(body: unknown): Parsed<{ eventId: number }> {
   if (!isRecord(body)) {
     return { ok: false, errors: { body: "Expected a JSON object." } };
   }
-  const bookId = toPositiveInt(body.bookId);
-  if (bookId === null) errors.add("bookId", "Must be a positive integer.");
-  return errors.empty
-    ? { ok: true, value: { bookId: bookId as number } }
-    : { ok: false, errors: errors.toMap() };
+  const eventId = toPositiveInt(body.eventId);
+  return eventId === null
+    ? { ok: false, errors: { eventId: "Must be a positive integer." } }
+    : { ok: true, value: { eventId } };
 }
 
-export type ReturnInput = { borrowingId: number };
-
-export function parseReturn(body: unknown): Parsed<ReturnInput> {
-  const errors = new FieldErrors();
-  if (!isRecord(body)) {
-    return { ok: false, errors: { body: "Expected a JSON object." } };
-  }
-  const borrowingId = toPositiveInt(body.borrowingId);
-  if (borrowingId === null) errors.add("borrowingId", "Must be a positive integer.");
-  return errors.empty
-    ? { ok: true, value: { borrowingId: borrowingId as number } }
-    : { ok: false, errors: errors.toMap() };
-}
-
-export type NewBookInput = {
+export type NewEventInput = {
   title: string;
-  author: string;
-  isbn: string | null;
-  publisher: string | null;
-  publicationYear: number | null;
+  host: string;
+  venue: string;
   description: string | null;
-  totalCopies: number;
-  location: string | null;
+  startsAt: Date;
+  capacity: number;
   categoryId: number | null;
 };
 
-const MAX_COPIES = 10_000;
-const EARLIEST_YEAR = 1000;
+const MAX_CAPACITY = 100_000;
 
-export function parseNewBook(body: unknown): Parsed<NewBookInput> {
+export function parseNewEvent(body: unknown, now: Date = new Date()): Parsed<NewEventInput> {
   const errors = new FieldErrors();
   if (!isRecord(body)) {
     return { ok: false, errors: { body: "Expected a JSON object." } };
   }
 
   const title = requiredTrimmed(body.title, "title", 255, errors);
-  const author = requiredTrimmed(body.author, "author", 255, errors);
-  const isbn = optionalTrimmed(body.isbn, "isbn", 20, errors);
-  const publisher = optionalTrimmed(body.publisher, "publisher", 255, errors);
-  const location = optionalTrimmed(body.location, "location", 100, errors);
+  const host = requiredTrimmed(body.host, "host", 255, errors);
+  const venue = requiredTrimmed(body.venue, "venue", 255, errors);
   const description = optionalTrimmed(body.description, "description", 5000, errors);
 
-  let publicationYear: number | null = null;
-  if (body.publicationYear !== undefined && body.publicationYear !== null && body.publicationYear !== "") {
-    const year = toPositiveInt(body.publicationYear);
-    const latest = new Date().getUTCFullYear() + 1;
-    if (year === null || year < EARLIEST_YEAR || year > latest) {
-      errors.add("publicationYear", `Must be a year between ${EARLIEST_YEAR} and ${latest}.`);
-    } else {
-      publicationYear = year;
-    }
+  const startsAt = typeof body.startsAt === "string" ? fromLocalInput(body.startsAt) : null;
+  if (!startsAt) {
+    errors.add("startsAt", "Enter a local date and time, such as 2027-03-14T19:30.");
+  } else if (startsAt <= now) {
+    errors.add("startsAt", "Must be in the future.");
   }
 
-  const totalCopies = toPositiveInt(body.totalCopies);
-  if (totalCopies === null || totalCopies > MAX_COPIES) {
-    errors.add("totalCopies", `Must be a whole number between 1 and ${MAX_COPIES}.`);
+  const capacity = toPositiveInt(body.capacity);
+  if (capacity === null || capacity > MAX_CAPACITY) {
+    errors.add("capacity", `Must be a whole number between 1 and ${MAX_CAPACITY}.`);
   }
 
   let categoryId: number | null = null;
@@ -160,22 +136,13 @@ export function parseNewBook(body: unknown): Parsed<NewBookInput> {
     if (categoryId === null) errors.add("categoryId", "Must be a positive integer.");
   }
 
-  return errors.empty
-    ? {
-        ok: true,
-        value: {
-          title,
-          author,
-          isbn,
-          publisher,
-          publicationYear,
-          description,
-          totalCopies: totalCopies as number,
-          location,
-          categoryId,
-        },
-      }
-    : { ok: false, errors: errors.toMap() };
+  if (!errors.empty || !startsAt || capacity === null) {
+    return { ok: false, errors: errors.toMap() };
+  }
+  return {
+    ok: true,
+    value: { title, host, venue, description, startsAt, capacity, categoryId },
+  };
 }
 
 export type SignupInput = { name: string; email: string; password: string };
@@ -218,7 +185,7 @@ export function parseSignup(body: unknown): Parsed<SignupInput> {
     : { ok: false, errors: errors.toMap() };
 }
 
-export type BookQuery = {
+export type EventQuery = {
   search: string;
   categoryId: number | null;
   page: number;
@@ -230,7 +197,7 @@ const DEFAULT_PAGE_SIZE = 12;
 const MAX_SEARCH_LENGTH = 100;
 
 /** Query-string parsing never fails; out-of-range values clamp to something sane. */
-export function parseBookQuery(params: URLSearchParams): BookQuery {
+export function parseEventQuery(params: URLSearchParams): EventQuery {
   const search = (params.get("search") ?? "").trim().slice(0, MAX_SEARCH_LENGTH);
   const categoryId = toPositiveInt(params.get("category") ?? "");
   const page = toPositiveInt(params.get("page") ?? "") ?? 1;
