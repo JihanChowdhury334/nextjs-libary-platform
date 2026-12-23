@@ -1,7 +1,8 @@
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { books, borrowings } from "@/db/schema";
+import { books, borrowings, reservations } from "@/db/schema";
 import { isUniqueViolation } from "@/lib/db-errors";
+import { expireHolds, lockBook, releaseCopy } from "@/lib/waitlist";
 
 /** Days a loan runs before it is due. */
 export const LOAN_PERIOD_DAYS = 14;
@@ -21,6 +22,8 @@ export type BorrowResult =
       bookId: number;
       dueDate: string;
       availableCopies: number;
+      /** True when this loan collected a copy that was being held from the waitlist. */
+      fromHold: boolean;
     }
   | { ok: false; reason: BorrowFailure };
 
@@ -39,80 +42,81 @@ export function dueDateFrom(borrowedAt: Date): string {
 /**
  * Borrow one copy of a book.
  *
- * Two invariants have to survive concurrent callers, and neither is checked in
- * application code:
+ * Every path that moves a copy (borrow, return, join or leave the waitlist,
+ * expire a hold) starts by locking the book row. Copies of one title are
+ * therefore handed out strictly one at a time, and since every path takes that
+ * lock first, no two of them can deadlock. docs/DESIGN.md has the longer story,
+ * including why the first version of this function did not need the lock.
  *
- *  1. `available_copies` never goes below zero. The decrement is a single
- *     conditional UPDATE — `SET available_copies = available_copies - 1 WHERE id
- *     = $1 AND available_copies > 0`. Postgres takes a row lock for the duration
- *     of that statement, so concurrent updaters serialise on it and each one
- *     re-evaluates `available_copies > 0` against the committed value. When the
- *     last copy is gone the predicate is false and the statement reports zero
- *     affected rows, which is what "unavailable" means here. Nothing is ever
- *     read into the application and written back, so there is no window between
- *     the check and the write for another request to slip through.
+ * The database still refuses to store a wrong answer if this code is wrong:
  *
- *  2. A user holds at most one active loan of a given book. That is a partial
- *     unique index on (user_id, book_id) WHERE status = 'borrowed'. A duplicate
- *     INSERT raises unique_violation and is reported as `already_borrowed`.
- *
- * Both statements run in one transaction, so a rejected duplicate rolls the
- * decrement back with it and no copy is leaked.
+ *  1. `available_copies` is only ever changed by a relative, conditional UPDATE,
+ *     and a CHECK constraint keeps it between 0 and `total_copies`.
+ *  2. A partial unique index allows one active loan per borrower and title. A
+ *     duplicate INSERT raises unique_violation, which rolls back the decrement
+ *     with it and is reported as `already_borrowed`.
  */
 export async function borrowBook(
   userId: number,
-  bookId: number
+  bookId: number,
+  now: Date = new Date()
 ): Promise<BorrowResult> {
   try {
     return await db.transaction(async (tx) => {
-      // Conditional decrement. Zero rows means "no copy was available to take".
-      const claimed = await tx
-        .update(books)
-        .set({
-          availableCopies: sql`${books.availableCopies} - 1`,
-          updatedAt: new Date(),
-        })
+      const book = await lockBook(tx, bookId);
+      if (!book) return { ok: false as const, reason: "book_not_found" as const };
+
+      await expireHolds(tx, bookId, now);
+
+      // A copy held for this borrower already left the shelf when the previous
+      // borrower returned it, so collecting it does not touch the counter.
+      const collected = await tx
+        .update(reservations)
+        .set({ status: "fulfilled" })
         .where(
           and(
-            eq(books.id, bookId),
-            eq(books.isActive, true),
-            sql`${books.availableCopies} > 0`
+            eq(reservations.userId, userId),
+            eq(reservations.bookId, bookId),
+            eq(reservations.status, "ready")
           )
         )
-        .returning({ availableCopies: books.availableCopies });
+        .returning({ id: reservations.id });
+      const fromHold = collected.length > 0;
 
-      if (claimed.length === 0) {
-        // Only now, on the failure path, is it worth a second query to say
-        // *why* nothing was claimed.
-        const exists = await tx
-          .select({ id: books.id })
+      let availableCopies: number;
+      if (fromHold) {
+        [{ availableCopies }] = await tx
+          .select({ availableCopies: books.availableCopies })
           .from(books)
-          .where(and(eq(books.id, bookId), eq(books.isActive, true)))
-          .limit(1);
+          .where(eq(books.id, bookId));
+      } else {
+        const claimed = await tx
+          .update(books)
+          .set({
+            availableCopies: sql`${books.availableCopies} - 1`,
+            updatedAt: now,
+          })
+          .where(and(eq(books.id, bookId), sql`${books.availableCopies} > 0`))
+          .returning({ availableCopies: books.availableCopies });
 
-        return {
-          ok: false as const,
-          reason: exists.length === 0 ? ("book_not_found" as const) : ("unavailable" as const),
-        };
+        if (claimed.length === 0) {
+          return { ok: false as const, reason: "unavailable" as const };
+        }
+        availableCopies = claimed[0].availableCopies;
       }
 
-      const borrowedAt = new Date();
-      const inserted = await tx
+      const [loan] = await tx
         .insert(borrowings)
-        .values({
-          userId,
-          bookId,
-          dueDate: dueDateFrom(borrowedAt),
-          status: "borrowed",
-        })
+        .values({ userId, bookId, dueDate: dueDateFrom(now), status: "borrowed" })
         .returning({ id: borrowings.id, dueDate: borrowings.dueDate });
 
       return {
         ok: true as const,
-        borrowingId: inserted[0].id,
+        borrowingId: loan.id,
         bookId,
-        dueDate: inserted[0].dueDate,
-        availableCopies: claimed[0].availableCopies,
+        dueDate: loan.dueDate,
+        availableCopies,
+        fromHold,
       };
     });
   } catch (error) {
@@ -125,61 +129,46 @@ export async function borrowBook(
 }
 
 /**
- * Return a loan. Mirror image of {@link borrowBook}, and idempotent for the same
- * reason: the status transition is itself a conditional UPDATE guarded by
- * `status = 'borrowed'`. The first call flips the row and increments the book;
- * every later call matches zero rows, so the increment never runs twice and the
- * copy count cannot be inflated by replaying the request.
+ * Return a loan, and hand the copy to the next person waiting for it if there
+ * is one. Idempotent: the status change is a conditional UPDATE guarded by
+ * `status = 'borrowed'`, so only the first call matches a row and a replayed
+ * request can never release a second copy.
  */
 export async function returnBook(
   userId: number,
-  borrowingId: number
+  borrowingId: number,
+  now: Date = new Date()
 ): Promise<ReturnResult> {
   return db.transaction(async (tx) => {
+    // Read the book id first so that the book is locked before the loan. A loan
+    // never changes book, so there is nothing stale to act on here.
+    const [loan] = await tx
+      .select({ bookId: borrowings.bookId })
+      .from(borrowings)
+      .where(and(eq(borrowings.id, borrowingId), eq(borrowings.userId, userId)))
+      .limit(1);
+    if (!loan) return { ok: false as const, reason: "not_found" as const };
+
+    // A withdrawn title can still be returned.
+    await lockBook(tx, loan.bookId, { includeInactive: true });
+
     const closed = await tx
       .update(borrowings)
-      .set({ status: "returned", returnedAt: new Date() })
-      .where(
-        and(
-          eq(borrowings.id, borrowingId),
-          eq(borrowings.userId, userId),
-          eq(borrowings.status, "borrowed")
-        )
-      )
-      .returning({ id: borrowings.id, bookId: borrowings.bookId });
-
+      .set({ status: "returned", returnedAt: now })
+      .where(and(eq(borrowings.id, borrowingId), eq(borrowings.status, "borrowed")))
+      .returning({ id: borrowings.id });
     if (closed.length === 0) {
-      const existing = await tx
-        .select({ status: borrowings.status })
-        .from(borrowings)
-        .where(and(eq(borrowings.id, borrowingId), eq(borrowings.userId, userId)))
-        .limit(1);
-
-      return {
-        ok: false as const,
-        reason:
-          existing.length === 0
-            ? ("not_found" as const)
-            : ("already_returned" as const),
-      };
+      return { ok: false as const, reason: "already_returned" as const };
     }
 
-    // Reached at most once per loan, so this can never overshoot total_copies.
-    // The books_available_lte_total CHECK is the backstop if it ever does.
-    const restored = await tx
-      .update(books)
-      .set({
-        availableCopies: sql`${books.availableCopies} + 1`,
-        updatedAt: new Date(),
-      })
-      .where(eq(books.id, closed[0].bookId))
-      .returning({ availableCopies: books.availableCopies });
+    await expireHolds(tx, loan.bookId, now);
+    const availableCopies = await releaseCopy(tx, loan.bookId, now);
 
     return {
       ok: true as const,
-      borrowingId: closed[0].id,
-      bookId: closed[0].bookId,
-      availableCopies: restored[0].availableCopies,
+      borrowingId,
+      bookId: loan.bookId,
+      availableCopies,
     };
   });
 }

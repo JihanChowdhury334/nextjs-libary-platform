@@ -12,9 +12,9 @@ export default function SignInForm() {
   const [error, setError] = useState<string | null>(null);
 
   // Only same-site paths are honoured, so a crafted ?callbackUrl= cannot send a
-  // signed-in user off to another origin.
+  // signed-in user off to another origin. Browsers read "/\" as "//".
   const raw = params.get("callbackUrl") ?? "/books";
-  const callbackUrl = raw.startsWith("/") && !raw.startsWith("//") ? raw : "/books";
+  const callbackUrl = /^\/(?![/\\])/.test(raw) ? raw : "/books";
 
   async function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();

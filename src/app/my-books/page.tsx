@@ -8,6 +8,7 @@ import { BookOpen, Loader2, RotateCcw } from "lucide-react";
 import { apiFetch, postJson } from "@/lib/client";
 import { BookListSkeleton, EmptyState, ErrorState } from "@/components/States";
 import { StatCard } from "@/components/StatCard";
+import WaitlistSection, { type WaitlistItem } from "@/components/WaitlistSection";
 
 type Loan = {
   id: number;
@@ -43,17 +44,24 @@ export default function MyBooksPage() {
   const router = useRouter();
 
   const [loans, setLoans] = useState<Loan[] | null>(null);
+  const [waitlist, setWaitlist] = useState<WaitlistItem[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [returning, setReturning] = useState<number | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoadError(null);
-    const result = await apiFetch<{ loans: Loan[] }>("/api/my-books");
-    if (result.ok) setLoans(result.data.loans);
-    else {
+    const [loansResult, waitlistResult] = await Promise.all([
+      apiFetch<{ loans: Loan[] }>("/api/my-books"),
+      apiFetch<{ reservations: WaitlistItem[] }>("/api/reservations"),
+    ]);
+    if (loansResult.ok && waitlistResult.ok) {
+      setLoans(loansResult.data.loans);
+      setWaitlist(waitlistResult.data.reservations);
+    } else {
       setLoans([]);
-      setLoadError(result.message);
+      const failed = loansResult.ok ? waitlistResult : loansResult;
+      if (!failed.ok) setLoadError(failed.message);
     }
   }, []);
 
@@ -88,14 +96,14 @@ export default function MyBooksPage() {
         <header className="flex flex-col gap-2">
           <p className="eyebrow">Account</p>
           <h1 className="heading-1">My loans</h1>
-          <p className="text-lead">Books you have out, and everything you have returned.</p>
+          <p className="text-lead">Books you have out, books you are waiting for, and everything you have returned.</p>
         </header>
 
         {status === "loading" || loans === null ? (
           <BookListSkeleton rows={3} />
         ) : loadError ? (
           <ErrorState body={loadError} onRetry={() => void load()} />
-        ) : loans.length === 0 ? (
+        ) : loans.length === 0 && waitlist.length === 0 ? (
           <EmptyState
             icon={<BookOpen className="h-6 w-6" aria-hidden="true" />}
             title="No loans yet"
@@ -117,7 +125,9 @@ export default function MyBooksPage() {
               </p>
             )}
 
-            <ul className="grid gap-4">
+            <WaitlistSection items={waitlist} onChange={() => void load()} />
+
+            <ul className="grid gap-4" aria-label="Loans">
               {loans.map((loan) => {
                 const isActive = loan.status === "borrowed";
                 const days = daysUntil(loan.dueDate);

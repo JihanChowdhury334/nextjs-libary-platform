@@ -33,7 +33,7 @@ async function Counters() {
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
       <StatCard label="Titles" value={stats.totalTitles.toLocaleString()} />
       <StatCard label="Copies" value={stats.totalCopies.toLocaleString()} />
-      <StatCard label="On loan" value={stats.onLoan.toLocaleString()} />
+      <StatCard label="Off the shelf" value={stats.onLoan.toLocaleString()} />
       <StatCard label="Titles available" value={stats.availableTitles.toLocaleString()} />
     </div>
   );

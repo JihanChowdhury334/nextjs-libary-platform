@@ -24,6 +24,7 @@ export async function POST(request: NextRequest) {
           bookId: result.bookId,
           dueDate: result.dueDate,
           availableCopies: result.availableCopies,
+          fromHold: result.fromHold,
         },
         201
       );

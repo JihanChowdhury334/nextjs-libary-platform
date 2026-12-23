@@ -22,7 +22,7 @@ export default function BookCard({ book }: { book: BrowseRow }) {
             <span className={available ? "chip chip-ok" : "chip chip-danger"}>
               {available
                 ? `${book.availableCopies} of ${book.totalCopies} available`
-                : "All copies on loan"}
+                : "No copies on the shelf"}
             </span>
           </div>
 

@@ -6,6 +6,10 @@ import { db } from "@/db";
 import { books, categories } from "@/db/schema";
 import { toPositiveInt } from "@/lib/validation";
 import BorrowButton from "@/components/BorrowButton";
+import WaitlistButton from "@/components/WaitlistButton";
+import { formatDeadline } from "@/components/WaitlistSection";
+import { currentUser } from "@/lib/auth";
+import { openReservations, queueLength, sweepExpiredHolds } from "@/lib/waitlist";
 
 // This was a client component that imported the database module directly, which
 // cannot run in the browser. It is a server component now: one query, no
@@ -56,12 +60,22 @@ function Detail({
 
 export default async function BookPage({ params }: Props) {
   const { id } = await params;
+  // Before reading the count, so that a hold that has run out shows as free.
+  await sweepExpiredHolds();
   const row = await loadBook(id);
 
   if (!row) notFound();
 
   const { book, categoryName } = row;
   const available = book.availableCopies > 0;
+
+  const user = await currentUser();
+  const [waiting, reservations] = await Promise.all([
+    queueLength(book.id),
+    user ? openReservations(user.id) : [],
+  ]);
+  const mine = reservations.find((r) => r.bookId === book.id) ?? null;
+  const heldForMe = mine?.status === "ready";
 
   return (
     <div className="page-shell">
@@ -80,7 +94,7 @@ export default async function BookPage({ params }: Props) {
             <div className="flex flex-wrap items-start gap-3">
               <h1 className="heading-1 min-w-0 break-words">{book.title}</h1>
               <span className={available ? "chip chip-ok" : "chip chip-danger"}>
-                {available ? "Available" : "All copies on loan"}
+                {available ? "Available" : "No copies on the shelf"}
               </span>
             </div>
 
@@ -142,12 +156,32 @@ export default async function BookPage({ params }: Props) {
                 copies on the shelf
               </p>
 
-              <div className="mt-4">
-                <BorrowButton
-                  bookId={book.id}
-                  available={available}
-                  className="btn btn-primary w-full"
-                />
+              {(waiting > 0 || mine) && (
+                <p className="text-muted mt-3 text-[length:var(--text-small)]">
+                  {heldForMe && mine?.expiresAt
+                    ? `A copy is held for you until ${formatDeadline(mine.expiresAt)}.`
+                    : mine
+                      ? `You are number ${mine.position} of ${waiting} in line.`
+                      : `${waiting} ${waiting === 1 ? "person is" : "people are"} waiting.`}
+                </p>
+              )}
+
+              <div className="mt-4 flex flex-col gap-2">
+                {(available || heldForMe || !user) && (
+                  <BorrowButton
+                    bookId={book.id}
+                    available={available || heldForMe}
+                    className="btn btn-primary w-full"
+                  />
+                )}
+                {user && (mine || !available) && (
+                  <WaitlistButton
+                    bookId={book.id}
+                    reservationId={mine?.id ?? null}
+                    leaveLabel={heldForMe ? "Give up this copy" : "Leave the waitlist"}
+                    className={`btn w-full ${mine ? "btn-secondary" : "btn-primary"}`}
+                  />
+                )}
               </div>
 
               <p className="text-subtle mt-3 text-[length:var(--text-micro)]">
