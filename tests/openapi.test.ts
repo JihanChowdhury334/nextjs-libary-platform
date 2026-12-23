@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from "node:fs";
 const API_DIR = new URL("../src/app/api/", import.meta.url);
 const spec = JSON.parse(readFileSync(new URL("../public/openapi.json", import.meta.url), "utf8"));
 
-/** "GET /api/books/{id}" for every handler exported under src/app/api. */
+/** "GET /api/events/{id}" for every handler exported under src/app/api. */
 function implementedOperations(): string[] {
   return readdirSync(API_DIR, { recursive: true, encoding: "utf8" })
     .map((file) => file.replaceAll("\\", "/"))

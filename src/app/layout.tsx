@@ -6,23 +6,23 @@ import Footer from "@/components/Footer";
 
 export const metadata: Metadata = {
   title: {
-    default: "Stacks — University Library",
-    template: "%s — Stacks",
+    default: "Front Row: tickets for events with limited seats",
+    template: "%s | Front Row",
   },
   description:
-    "Catalogue search and loan management for a university library: borrow, return, and track due dates.",
+    "Claim a seat at a live event, or join the waitlist and get a held seat when one frees up.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body className="flex min-h-screen flex-col bg-[var(--color-ground-900)]">
+      <body className="flex min-h-dvh flex-col">
         <a href="#main" className="skip-link">
           Skip to content
         </a>
         <Providers>
           <Navbar />
-          <main id="main" className="flex flex-1 flex-col">
+          <main id="main" className="flex-1">
             {children}
           </main>
           <Footer />

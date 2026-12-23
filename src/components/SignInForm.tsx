@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { signIn } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Loader2 } from "lucide-react";
+import Field from "@/components/Field";
 
 export default function SignInForm() {
   const router = useRouter();
@@ -13,8 +13,8 @@ export default function SignInForm() {
 
   // Only same-site paths are honoured, so a crafted ?callbackUrl= cannot send a
   // signed-in user off to another origin. Browsers read "/\" as "//".
-  const raw = params.get("callbackUrl") ?? "/books";
-  const callbackUrl = /^\/(?![/\\])/.test(raw) ? raw : "/books";
+  const raw = params.get("callbackUrl") ?? "/events";
+  const callbackUrl = /^\/(?![/\\])/.test(raw) ? raw : "/events";
 
   async function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -36,49 +36,25 @@ export default function SignInForm() {
 
     setSubmitting(false);
     // Deliberately does not say which of the two was wrong.
-    setError("That email and password combination was not recognised.");
+    setError("That email and password do not match an account.");
   }
 
   return (
-    <form onSubmit={onSubmit} className="card flex flex-col gap-5">
+    <form onSubmit={onSubmit} className="panel flex flex-col gap-5">
       {error && (
         <p role="alert" className="field-error">
           {error}
         </p>
       )}
-
-      <div className="field">
-        <label htmlFor="email" className="field-label">
-          Email
-        </label>
-        <input
-          id="email"
-          name="email"
-          type="email"
-          autoComplete="email"
-          required
-          className="input"
-          aria-invalid={error ? true : undefined}
-        />
-      </div>
-
-      <div className="field">
-        <label htmlFor="password" className="field-label">
-          Password
-        </label>
-        <input
-          id="password"
-          name="password"
-          type="password"
-          autoComplete="current-password"
-          required
-          className="input"
-          aria-invalid={error ? true : undefined}
-        />
-      </div>
-
+      <Field name="email" label="Email" type="email" autoComplete="email" required />
+      <Field
+        name="password"
+        label="Password"
+        type="password"
+        autoComplete="current-password"
+        required
+      />
       <button type="submit" disabled={submitting} className="btn btn-primary">
-        {submitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
         {submitting ? "Signing in…" : "Sign in"}
       </button>
     </form>

@@ -1,25 +1,83 @@
 /**
- * Seeds a realistic catalogue. Deterministic (fixed PRNG seed) so the benchmark
- * in scripts/benchmark-browse.ts measures the same data on every run.
+ * Fills the database with made-up events. The random numbers are seeded, so
+ * scripts/benchmark-search.ts measures the same data on every run; only the
+ * dates move, because they count from today.
  *
- *   npm run db:seed              # ~5,000 books
- *   BOOK_COUNT=500 npm run db:seed
+ *   npm run db:seed                 # 5,000 events
+ *   EVENT_COUNT=200 npm run db:seed
  */
-import { sql } from "drizzle-orm";
 import bcrypt from "bcrypt";
+import { sql } from "drizzle-orm";
 import { db, pool } from "@/db";
-import { books, borrowings, categories, users } from "@/db/schema";
+import { accounts, eventCategories, events, tickets, waitlistEntries } from "@/db/schema";
+import { fromLocalInput, toLocalInput } from "@/lib/time";
 
-const BOOK_COUNT = Number(process.env.BOOK_COUNT ?? 5000);
+const EVENT_COUNT = Number(process.env.EVENT_COUNT ?? 5000);
 const BATCH_SIZE = 500;
-// Enough borrowers that a title with several copies out can have a distinct
-// borrower per copy -- one active loan per user per book is a hard constraint.
-const BORROWER_COUNT = Number(process.env.BORROWER_COUNT ?? 60);
+const DAY = 24 * 60 * 60 * 1000;
 
-// mulberry32: small, deterministic, good enough for generating catalogue text.
+// One ticket per person and event is a hard rule, so there must be more people
+// than the largest event has seats.
+const ATTENDEE_COUNT = 90;
+const VENUES = [
+  ["The Lantern Room", 24],
+  ["Foundry Stage", 40],
+  ["Harbour Hall", 60],
+  ["Studio Nine", 12],
+  ["The Copper Kettle", 18],
+  ["Orchard House", 30],
+  ["Union Street Theatre", 60],
+  ["The Glasshouse", 36],
+  ["Signal Works", 50],
+  ["Little Mill Gallery", 16],
+] as const;
+
+const CATEGORIES: Record<string, { lead: string[]; subject: string[]; hosts: string[] }> = {
+  Music: {
+    lead: ["Unplugged", "Late Set:", "Acoustic", "Candlelit", "Back Room"],
+    subject: ["Jazz Session", "Folk Evening", "String Quartet", "Soul Revue", "Piano Hour"],
+    hosts: ["The Marlow Trio", "Paper Lanterns", "Ines Okafor", "North Pier Ensemble"],
+  },
+  Comedy: {
+    lead: ["Weeknight", "First Drafts:", "Late Show:", "Two-Drink", "New Material"],
+    subject: ["Stand-Up Night", "Improv Jam", "Sketch Hour", "Open Mic", "Roast Battle"],
+    hosts: ["Quick Exit Comedy", "Dev Marchetti", "The Understudies", "Bo Lindqvist"],
+  },
+  Theatre: {
+    lead: ["The Last", "The Quiet", "Return to the", "The Borrowed", "Another"],
+    subject: ["Lighthouse", "Dinner Party", "Orchard", "Winter Coat", "Night Train"],
+    hosts: ["Corner Stage Company", "Tin Roof Players", "Halfway House Theatre"],
+  },
+  Film: {
+    lead: ["Restored:", "Outdoor Screening:", "Double Bill:", "Short Films:", "Director's Cut:"],
+    subject: ["Silent Classics", "City at Night", "Early Animation", "Desert Stories", "Lost Reels"],
+    hosts: ["Reel Room Society", "Projector Club", "Eastside Film Co-op"],
+  },
+  Talks: {
+    lead: ["In Conversation:", "Field Notes:", "Explained:", "Panel:", "Lunch Talk:"],
+    subject: ["Building Bridges", "Deep Sea Life", "City Planning", "Machine Learning", "Bird Migration"],
+    hosts: ["Open Lecture Series", "Dr. Amara Voss", "Curious Minds Club"],
+  },
+  Workshops: {
+    lead: ["Beginner", "Hands-On", "Two-Hour", "Evening", "Advanced"],
+    subject: ["Pottery", "Screen Printing", "Bread Baking", "Bike Repair", "Woodcarving"],
+    hosts: ["Makers' Table", "Second Shift Studio", "Rosa Whitfield"],
+  },
+  "Food and drink": {
+    lead: ["Tasting:", "Pop-Up:", "Chef's Table:", "Market Night:", "Pairing:"],
+    subject: ["Regional Cheeses", "Handmade Noodles", "Coffee Roasting", "Slow-Cooked Soups", "Small-Batch Chocolate"],
+    hosts: ["Copper Pan Kitchen", "Long Table Suppers", "Theo Baptiste"],
+  },
+  Family: {
+    lead: ["After-School", "Pyjama", "Rainy Day", "Big Little", "Backyard"],
+    subject: ["Puppet Show", "Story Time", "Science Lab", "Sing-Along", "Treasure Hunt"],
+    hosts: ["Paper Boat Puppets", "Small Wonders", "Captain Marigold"],
+  },
+};
+
+// mulberry32: small, deterministic, good enough for picking sample text.
 function rng(seed: number) {
   return () => {
-    seed |= 0;
     seed = (seed + 0x6d2b79f5) | 0;
     let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
@@ -27,190 +85,133 @@ function rng(seed: number) {
   };
 }
 
-const random = rng(20240917);
-const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(random() * xs.length)];
+const random = rng(20270104);
+const pick = <T>(xs: readonly T[]): T => xs[Math.floor(random() * xs.length)];
 const between = (lo: number, hi: number) => lo + Math.floor(random() * (hi - lo + 1));
 
-function shuffled<T>(xs: readonly T[]): T[] {
+/** `count` different items, in random order. */
+function sample<T>(xs: readonly T[], count: number): T[] {
   const copy = [...xs];
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(random() * (i + 1));
+  for (let i = 0; i < count; i++) {
+    const j = between(i, copy.length - 1);
     [copy[i], copy[j]] = [copy[j], copy[i]];
   }
-  return copy;
+  return copy.slice(0, count);
 }
 
-const CATEGORIES = [
-  ["Computer Science", "Algorithms, systems, programming languages and theory"],
-  ["Mathematics", "Pure and applied mathematics"],
-  ["Physics", "Classical, quantum and applied physics"],
-  ["Engineering", "Mechanical, electrical, civil and chemical engineering"],
-  ["Biology", "Cell biology, genetics, ecology and evolution"],
-  ["Chemistry", "Organic, inorganic and physical chemistry"],
-  ["History", "World, regional and thematic history"],
-  ["Philosophy", "Ethics, logic, metaphysics and epistemology"],
-  ["Economics", "Micro, macro, development and econometrics"],
-  ["Psychology", "Cognitive, clinical, social and developmental psychology"],
-  ["Literature", "Fiction, poetry, drama and criticism"],
-  ["Political Science", "Governance, international relations and theory"],
-] as const;
+/** How many seats go and how many people queue: most events have room, a tenth are full. */
+function demand(capacity: number): { taken: number; waiting: number } {
+  const roll = random();
+  if (roll < 0.1) return { taken: capacity, waiting: between(0, 6) };
+  if (roll < 0.2) return { taken: capacity - between(1, 4), waiting: 0 };
+  return { taken: between(0, Math.floor(capacity / 2)), waiting: 0 };
+}
 
-const TITLE_LEAD = [
-  "Introduction to", "Principles of", "Foundations of", "Advanced", "A Survey of",
-  "Readings in", "The Structure of", "Elements of", "Modern", "Applied",
-  "Topics in", "Concepts in", "The Practice of", "Essentials of", "Perspectives on",
-];
-
-const TITLE_SUBJECT = [
-  "Distributed Systems", "Compiler Design", "Real Analysis", "Quantum Mechanics",
-  "Organic Synthesis", "Molecular Genetics", "Medieval Europe", "Formal Logic",
-  "Macroeconomic Policy", "Cognitive Development", "Comparative Literature",
-  "International Relations", "Numerical Methods", "Statistical Inference",
-  "Operating Systems", "Thermodynamics", "Fluid Mechanics", "Population Ecology",
-  "Discrete Structures", "Database Systems", "Machine Learning", "Control Theory",
-  "Electromagnetism", "Cell Signalling", "Political Economy", "Moral Philosophy",
-  "Graph Theory", "Signal Processing", "Materials Science", "Behavioural Economics",
-];
-
-const TITLE_QUALIFIER = ["", "", " in Practice", " for Engineers", " and Its Applications",
-  " Reconsidered", " at Scale", " for Scientists", ", Volume I", ", Volume II"];
-
-const TITLE_TAIL = ["", "", "", ", Second Edition", ", Third Edition", ": A Modern Approach",
-  ": Theory and Practice", ": An Introduction", ", Revised Edition"];
-
-const FIRST = ["Ada", "Alan", "Grace", "Donald", "Barbara", "Edsger", "Frances", "Leslie",
-  "Maria", "Chen", "Priya", "Yusuf", "Ingrid", "Tomas", "Amara", "Kenji", "Sofia",
-  "Nadia", "Oliver", "Ravi", "Elena", "Kwame", "Hana", "Lucas", "Mei", "Farid"];
-const LAST = ["Lovelace", "Turing", "Hopper", "Knuth", "Liskov", "Dijkstra", "Allen",
-  "Lamport", "Okonkwo", "Nakamura", "Sharma", "Haddad", "Bergström", "Novak",
-  "Diallo", "Watanabe", "Reyes", "Petrova", "Gallagher", "Iyer", "Costa", "Mensah"];
-
-const PUBLISHERS = ["Aldgate Academic Press", "Northfield University Press",
-  "Marlowe & Sons", "Cascade Scientific", "Harrowgate Books", "Linden Hall Publishing",
-  "Ferrier Technical", "Ostwald Verlag", "Bellweather Press", "Quarry Lane Academic"];
-
-function isbn13(n: number): string {
-  const body = `978${String(n).padStart(9, "0")}`;
-  const check =
-    (10 -
-      ([...body].reduce((sum, d, i) => sum + Number(d) * (i % 2 === 0 ? 1 : 3), 0) % 10)) %
-    10;
-  return `${body}${check}`;
+/**
+ * On a developer's machine the accounts get a well-known password. Anywhere else
+ * that would hand out a staff login, so a password has to be chosen, and a
+ * database that already has accounts is left alone.
+ */
+async function samplePassword(): Promise<string> {
+  const { hostname } = new URL(process.env.DATABASE_URL ?? "");
+  if (["localhost", "127.0.0.1", "[::1]"].includes(hostname)) {
+    return process.env.SEED_PASSWORD ?? "password123";
+  }
+  const password = process.env.SEED_PASSWORD;
+  if (!password || password.length < 12) {
+    throw new Error("Set SEED_PASSWORD (12 characters or more) to seed a database that is not local.");
+  }
+  if ((await db.$count(accounts)) > 0) {
+    throw new Error("This database already has accounts. Seeding would delete them.");
+  }
+  return password;
 }
 
 async function main() {
-  console.log(`Seeding ${BOOK_COUNT} books...`);
-  const started = Date.now();
+  const passwordHash = await bcrypt.hash(await samplePassword(), 12);
 
   await db.execute(
-    sql`truncate table ${borrowings}, ${books}, ${categories}, ${users} restart identity cascade`
+    sql`truncate table ${waitlistEntries}, ${tickets}, ${events}, ${eventCategories}, ${accounts} restart identity cascade`
   );
 
   const categoryRows = await db
-    .insert(categories)
-    .values(CATEGORIES.map(([name, description]) => ({ name, description })))
-    .returning({ id: categories.id, name: categories.name });
+    .insert(eventCategories)
+    .values(Object.keys(CATEGORIES).map((name) => ({ name })))
+    .returning();
 
-  // Two accounts so the app is clickable straight after seeding. Passwords are
-  // fixed and printed on purpose: this is local sample data, not a deployment.
-  const hashed = await bcrypt.hash("password123", 12);
-  await db.insert(users).values([
-    { name: "Library Admin", email: "admin@library.local", password: hashed, role: "admin", isApproved: true },
-    { name: "Sample Student", email: "student@library.local", password: hashed, role: "student", isApproved: true },
+  await db.insert(accounts).values([
+    { name: "Sample Admin", email: "admin@frontrow.example", role: "admin", passwordHash },
+    { name: "Sample Organizer", email: "organizer@frontrow.example", role: "organizer", passwordHash },
+    { name: "Sample Attendee", email: "attendee@frontrow.example", passwordHash },
   ]);
-
-  const borrowers = await db
-    .insert(users)
+  const attendees = await db
+    .insert(accounts)
     .values(
-      Array.from({ length: BORROWER_COUNT }, (_, i) => ({
-        name: `${pick(FIRST)} ${pick(LAST)}`,
-        email: `borrower${i + 1}@library.local`,
-        password: hashed,
-        role: "student" as const,
-        isApproved: true,
+      Array.from({ length: ATTENDEE_COUNT }, (_, i) => ({
+        name: `Sample Attendee ${i + 1}`,
+        email: `attendee${i + 1}@frontrow.example`,
+        passwordHash,
       }))
     )
-    .returning({ id: users.id });
+    .returning({ id: accounts.id });
+  const attendeeIds = attendees.map((a) => a.id);
 
-  let inserted = 0;
-  let loanCount = 0;
-  for (let start = 0; start < BOOK_COUNT; start += BATCH_SIZE) {
-    const size = Math.min(BATCH_SIZE, BOOK_COUNT - start);
-    const copiesOut: number[] = [];
-    const batch = Array.from({ length: size }, (_, i) => {
-      const n = start + i + 1;
-      const total = between(1, 6);
-      // Roughly a third of the catalogue has at least one copy out on loan.
-      const out = random() < 0.35 ? between(1, total) : 0;
-      copiesOut.push(out);
+  const now = new Date();
+  let ticketCount = 0;
+  let waitingCount = 0;
+
+  for (let done = 0; done < EVENT_COUNT; done += BATCH_SIZE) {
+    const batch = Array.from({ length: Math.min(BATCH_SIZE, EVENT_COUNT - done) }, () => {
+      const category = pick(categoryRows);
+      const { lead, subject, hosts } = CATEGORIES[category.name];
+      const [venue, capacity] = pick(VENUES);
+      const day = toLocalInput(new Date(now.getTime() + between(1, 365) * DAY)).slice(0, 10);
+      const time = `${between(16, 21)}:${pick(["00", "30"])}`;
       return {
-        title: `${pick(TITLE_LEAD)} ${pick(TITLE_SUBJECT)}${pick(TITLE_QUALIFIER)}${pick(TITLE_TAIL)}`,
-        author: `${pick(FIRST)} ${pick(LAST)}`,
-        isbn: isbn13(n),
-        publisher: pick(PUBLISHERS),
-        publicationYear: between(1960, 2025),
-        description:
-          `A ${pick(["concise", "comprehensive", "rigorous", "accessible", "classic"])} treatment of the subject, ` +
-          `used in ${pick(["undergraduate", "graduate", "introductory", "advanced"])} courses.`,
-        totalCopies: total,
-        availableCopies: total - out,
-        categoryId: pick(categoryRows).id,
-        location: `${String.fromCharCode(65 + between(0, 9))}${between(1, 24)}-${between(1, 8)}`,
-        // ~2% withdrawn from circulation, so the is_active filter is not a no-op.
-        isActive: random() > 0.02,
+        ...demand(capacity),
+        event: {
+          title: `${pick(lead)} ${pick(subject)}`,
+          host: pick(hosts),
+          venue,
+          capacity,
+          description: `${category.name} at ${venue}, with ${capacity} seats. This is a made-up event used as sample data.`,
+          startsAt: fromLocalInput(`${day}T${time}`)!,
+          categoryId: category.id,
+        },
       };
     });
 
-    const created = await db.insert(books).values(batch).returning({ id: books.id });
+    const ids = await db
+      .insert(events)
+      .values(batch.map(({ event, taken }) => ({ ...event, seatsFree: event.capacity - taken })))
+      .returning({ id: events.id });
 
-    // Every copy marked as out gets a real loan row, so available_copies and
-    // the borrowings table agree. Without this the admin figures contradict
-    // each other: copies on loan, but no loans.
-    const loans = created.flatMap((book, i) => {
-      const out = copiesOut[i];
-      if (out === 0) return [];
-      // Distinct borrowers per title: the partial unique index forbids a second
-      // active loan of the same book by the same user.
-      const chosen = shuffled(borrowers).slice(0, out);
-      return chosen.map((borrower) => {
-        const daysAgo = between(0, 20);
-        const borrowedAt = new Date(Date.now() - daysAgo * 86_400_000);
-        const due = new Date(borrowedAt);
-        due.setUTCDate(due.getUTCDate() + 14);
-        return {
-          userId: borrower.id,
-          bookId: book.id,
-          borrowedAt,
-          dueDate: due.toISOString().slice(0, 10),
-          status: "borrowed" as const,
-        };
-      });
+    const ticketRows: (typeof tickets.$inferInsert)[] = [];
+    const waitingRows: (typeof waitlistEntries.$inferInsert)[] = [];
+    batch.forEach(({ taken, waiting }, i) => {
+      const people = sample(attendeeIds, taken + waiting);
+      const eventId = ids[i].id;
+      ticketRows.push(...people.slice(0, taken).map((accountId) => ({ accountId, eventId })));
+      waitingRows.push(...people.slice(taken).map((accountId) => ({ accountId, eventId })));
     });
-
-    if (loans.length > 0) {
-      await db.insert(borrowings).values(loans);
-      loanCount += loans.length;
+    // Postgres takes at most 65,535 parameters in one statement.
+    for (let i = 0; i < ticketRows.length; i += 5000) {
+      await db.insert(tickets).values(ticketRows.slice(i, i + 5000));
     }
-
-    inserted += size;
-    if (inserted % 1000 === 0) console.log(`  ${inserted}/${BOOK_COUNT}`);
+    if (waitingRows.length > 0) await db.insert(waitlistEntries).values(waitingRows);
+    ticketCount += ticketRows.length;
+    waitingCount += waitingRows.length;
   }
 
-  await db.execute(sql`analyze books`);
-  await db.execute(sql`analyze borrowings`);
-
-  const [{ count }] = await db.select({ count: sql<number>`count(*)::int` }).from(books);
+  await db.execute(sql`analyze`);
   console.log(
-    `Done in ${((Date.now() - started) / 1000).toFixed(1)}s: ` +
-      `${count} books, ${categoryRows.length} categories, ` +
-      `${BORROWER_COUNT + 2} users, ${loanCount} active loans.`
+    `Added ${EVENT_COUNT} sample events, ${ticketCount} tickets and ${waitingCount} waitlist places.\n` +
+      "Sign in as admin@, organizer@ or attendee@frontrow.example."
   );
-  console.log("Sign in as admin@library.local / password123 (local sample data).");
 }
 
-main()
-  .catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
-  })
-  .finally(() => pool.end());
+try {
+  await main();
+} finally {
+  await pool.end();
+}

@@ -1,194 +1,135 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
+  check,
+  index,
+  integer,
   pgTable,
   serial,
-  varchar,
-  timestamp,
-  integer,
   text,
-  boolean,
-  date,
-  decimal,
-  index,
+  timestamp,
   uniqueIndex,
-  check,
+  varchar,
 } from "drizzle-orm/pg-core";
 
-// Users table (students, faculty, librarians, admins)
-export const users = pgTable(
-  "users",
+// Every time is an instant. src/lib/time.ts turns it into local time for display.
+const instant = (name: string) => timestamp(name, { withTimezone: true });
+
+export const accounts = pgTable(
+  "accounts",
   {
     id: serial("id").primaryKey(),
     name: varchar("name", { length: 255 }).notNull(),
     email: varchar("email", { length: 255 }).notNull().unique(),
-    password: varchar("password", { length: 255 }).notNull(),
-    role: varchar("role", { length: 20 }).notNull().default("student"),
-    studentId: varchar("student_id", { length: 50 }),
-    phone: varchar("phone", { length: 20 }),
-    address: text("address"),
-    isApproved: boolean("is_approved").default(false),
-    createdAt: timestamp("created_at").defaultNow(),
-    updatedAt: timestamp("updated_at").defaultNow(),
+    passwordHash: varchar("password_hash", { length: 255 }).notNull(),
+    role: varchar("role", { length: 20 }).notNull().default("attendee"),
+    createdAt: instant("created_at").notNull().defaultNow(),
   },
-  (t) => [
-    check("users_role_valid", sql`${t.role} in ('student', 'faculty', 'librarian', 'admin')`),
-  ]
+  (t) => [check("accounts_role_valid", sql`${t.role} in ('attendee', 'organizer', 'admin')`)]
 );
 
-// Book categories
-export const categories = pgTable("categories", {
+export const eventCategories = pgTable("event_categories", {
   id: serial("id").primaryKey(),
   name: varchar("name", { length: 100 }).notNull().unique(),
-  description: text("description"),
-  createdAt: timestamp("created_at").defaultNow(),
 });
 
-// Books catalog
-export const books = pgTable(
-  "books",
+export const events = pgTable(
+  "events",
   {
     id: serial("id").primaryKey(),
     title: varchar("title", { length: 255 }).notNull(),
-    author: varchar("author", { length: 255 }).notNull(),
-    isbn: varchar("isbn", { length: 20 }),
-    publisher: varchar("publisher", { length: 255 }),
-    publicationYear: integer("publication_year"),
+    host: varchar("host", { length: 255 }).notNull(),
+    venue: varchar("venue", { length: 255 }).notNull(),
     description: text("description"),
-    coverImage: varchar("cover_image", { length: 500 }),
-    totalCopies: integer("total_copies").notNull().default(1),
-    availableCopies: integer("available_copies").notNull().default(1),
-    categoryId: integer("category_id").references(() => categories.id),
-    location: varchar("location", { length: 100 }),
-    isActive: boolean("is_active").notNull().default(true),
-    createdAt: timestamp("created_at").defaultNow(),
-    updatedAt: timestamp("updated_at").defaultNow(),
+    startsAt: instant("starts_at").notNull(),
+    capacity: integer("capacity").notNull(),
+    // Seats nobody has a claim on. A seat with a ticket or on hold is not free.
+    seatsFree: integer("seats_free").notNull(),
+    categoryId: integer("category_id").references(() => eventCategories.id),
+    // Who added it. Null for sample events.
+    organizerId: integer("organizer_id").references(() => accounts.id),
+    isListed: boolean("is_listed").notNull().default(true),
+    createdAt: instant("created_at").notNull().defaultNow(),
   },
   (t) => [
-    // Inventory invariants. The borrow path relies on these: a conditional
-    // UPDATE is the first line of defence, these are the last.
-    check("books_total_copies_non_negative", sql`${t.totalCopies} >= 0`),
-    check("books_available_copies_non_negative", sql`${t.availableCopies} >= 0`),
-    check("books_available_lte_total", sql`${t.availableCopies} <= ${t.totalCopies}`),
-    // Supports the browse query: filter on is_active (+ optional category),
-    // order by title. Leading the index with the filter columns lets Postgres
-    // walk it in title order and stop at LIMIT instead of sorting the matches.
-    index("books_active_title_idx").on(t.isActive, t.title),
-    index("books_active_category_title_idx").on(t.isActive, t.categoryId, t.title),
-    // No trigram (pg_trgm GIN) index here, deliberately. Measured on the seeded
-    // 5,000-row table: the planner never chose one. The browse query sorts by
-    // title and takes 12 rows, so walking books_active_title_idx in order and
-    // filtering lets it stop after ~13 rows -- cheaper than building a bitmap
-    // over the whole table. A trigram index also has to be declared on
-    // (title::text), because ILIKE casts varchar to text and an index on the
-    // bare varchar column never matches the predicate. Worth revisiting if the
-    // catalogue grows by an order of magnitude; not worth four GIN indexes'
-    // write cost today.
+    // The claim path relies on these: a conditional UPDATE is the first line of
+    // defence, these are the last.
+    check("events_capacity_positive", sql`${t.capacity} > 0`),
+    check("events_seats_free_non_negative", sql`${t.seatsFree} >= 0`),
+    check("events_seats_free_lte_capacity", sql`${t.seatsFree} <= ${t.capacity}`),
+    // The listing shows upcoming events, soonest first. Ending both indexes with
+    // that order lets Postgres walk one and stop at LIMIT instead of sorting.
+    index("events_listed_start_idx").on(t.isListed, t.startsAt, t.id),
+    index("events_listed_category_start_idx").on(t.isListed, t.categoryId, t.startsAt, t.id),
   ]
 );
 
-// Book borrowings (loans)
-export const borrowings = pgTable(
-  "borrowings",
+export const tickets = pgTable(
+  "tickets",
   {
     id: serial("id").primaryKey(),
-    userId: integer("user_id")
-      .references(() => users.id)
+    accountId: integer("account_id")
+      .references(() => accounts.id)
       .notNull(),
-    bookId: integer("book_id")
-      .references(() => books.id)
+    eventId: integer("event_id")
+      .references(() => events.id)
       .notNull(),
-    borrowedAt: timestamp("borrowed_at").defaultNow(),
-    dueDate: date("due_date").notNull(),
-    returnedAt: timestamp("returned_at"),
-    status: varchar("status", { length: 20 }).notNull().default("borrowed"),
-    fineAmount: decimal("fine_amount", { precision: 10, scale: 2 }).default("0.00"),
-    notes: text("notes"),
-    createdAt: timestamp("created_at").defaultNow(),
+    status: varchar("status", { length: 20 }).notNull().default("active"),
+    claimedAt: instant("claimed_at").notNull().defaultNow(),
+    cancelledAt: instant("cancelled_at"),
   },
   (t) => [
-    check("borrowings_status_valid", sql`${t.status} in ('borrowed', 'returned')`),
-    // A returned loan must carry a return timestamp; an active one must not.
+    check("tickets_status_valid", sql`${t.status} in ('active', 'cancelled')`),
     check(
-      "borrowings_returned_at_matches_status",
-      sql`(${t.status} = 'returned') = (${t.returnedAt} is not null)`
+      "tickets_cancelled_at_matches_status",
+      sql`(${t.status} = 'cancelled') = (${t.cancelledAt} is not null)`
     ),
-    // THE duplicate-active-loan invariant. A partial unique index means the
-    // database, not the application, rejects a second concurrent borrow of the
-    // same book by the same user. Returned rows are excluded, so the same user
-    // can borrow the same book again after returning it.
-    uniqueIndex("borrowings_one_active_loan_per_user_book")
-      .on(t.userId, t.bookId)
-      .where(sql`${t.status} = 'borrowed'`),
-    index("borrowings_user_status_idx").on(t.userId, t.status),
-    index("borrowings_book_status_idx").on(t.bookId, t.status),
+    // One active ticket per person and event. The database, not the application,
+    // rejects a second concurrent claim. Cancelled rows are left out, so the
+    // same person can claim again later.
+    uniqueIndex("tickets_one_active_per_account_event")
+      .on(t.accountId, t.eventId)
+      .where(sql`${t.status} = 'active'`),
+    index("tickets_account_idx").on(t.accountId, t.claimedAt),
+    index("tickets_event_status_idx").on(t.eventId, t.status),
   ]
 );
 
-// Waitlist. One row per place in a queue; see src/lib/loans.ts for the lifecycle.
+// One row per place in a queue. src/lib/waitlist.ts moves it along:
 //
-//   waiting --> ready --> fulfilled   (the borrower collected the held copy)
-//      |          |-----> expired     (the hold ran out, next in line gets it)
-//      '----------'-----> cancelled
-export const reservations = pgTable(
-  "reservations",
+//   waiting --> held --> claimed     (the person took the seat)
+//      |         |-----> expired     (the hold ran out, the next in line gets it)
+//      '---------'-----> cancelled
+export const waitlistEntries = pgTable(
+  "waitlist_entries",
   {
     id: serial("id").primaryKey(),
-    userId: integer("user_id")
-      .references(() => users.id)
+    accountId: integer("account_id")
+      .references(() => accounts.id)
       .notNull(),
-    bookId: integer("book_id")
-      .references(() => books.id)
+    eventId: integer("event_id")
+      .references(() => events.id)
       .notNull(),
-    reservedAt: timestamp("reserved_at").notNull().defaultNow(),
-    // Set when a returned copy is put aside for this borrower.
-    expiresAt: timestamp("expires_at"),
     status: varchar("status", { length: 20 }).notNull().default("waiting"),
-    createdAt: timestamp("created_at").defaultNow(),
+    joinedAt: instant("joined_at").notNull().defaultNow(),
+    holdExpiresAt: instant("hold_expires_at"),
   },
   (t) => [
     check(
-      "reservations_status_valid",
-      sql`${t.status} in ('waiting', 'ready', 'fulfilled', 'cancelled', 'expired')`
+      "waitlist_status_valid",
+      sql`${t.status} in ('waiting', 'held', 'claimed', 'expired', 'cancelled')`
     ),
-    // A held copy must have a deadline, or it could sit off the shelf forever.
+    // A held seat must have a deadline, or it could stay empty for good.
     check(
-      "reservations_ready_has_expiry",
-      sql`${t.status} <> 'ready' or ${t.expiresAt} is not null`
+      "waitlist_hold_has_deadline",
+      sql`${t.status} <> 'held' or ${t.holdExpiresAt} is not null`
     ),
-    // One live place in the queue per borrower and title.
-    uniqueIndex("reservations_one_open_per_user_book")
-      .on(t.userId, t.bookId)
-      .where(sql`${t.status} in ('waiting', 'ready')`),
-    // Finds the head of a book's queue without reading closed rows.
-    index("reservations_open_queue_idx")
-      .on(t.bookId, t.status, t.id)
-      .where(sql`${t.status} in ('waiting', 'ready')`),
-    index("reservations_user_status_idx").on(t.userId, t.status),
+    uniqueIndex("waitlist_one_open_per_account_event")
+      .on(t.accountId, t.eventId)
+      .where(sql`${t.status} in ('waiting', 'held')`),
+    // Finds the head of an event's queue without reading closed rows.
+    index("waitlist_open_queue_idx")
+      .on(t.eventId, t.status, t.id)
+      .where(sql`${t.status} in ('waiting', 'held')`),
   ]
 );
-
-// Fines for overdue books
-export const fines = pgTable(
-  "fines",
-  {
-    id: serial("id").primaryKey(),
-    userId: integer("user_id")
-      .references(() => users.id)
-      .notNull(),
-    borrowingId: integer("borrowing_id")
-      .references(() => borrowings.id)
-      .notNull(),
-    amount: decimal("amount", { precision: 10, scale: 2 }).notNull(),
-    reason: varchar("reason", { length: 255 }),
-    isPaid: boolean("is_paid").notNull().default(false),
-    paidAt: timestamp("paid_at"),
-    createdAt: timestamp("created_at").defaultNow(),
-  },
-  (t) => [index("fines_user_unpaid_idx").on(t.userId, t.isPaid)]
-);
-
-export type Book = typeof books.$inferSelect;
-export type Category = typeof categories.$inferSelect;
-export type Borrowing = typeof borrowings.$inferSelect;
-export type Reservation = typeof reservations.$inferSelect;
-export type User = typeof users.$inferSelect;

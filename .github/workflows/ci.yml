@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  DATABASE_URL: postgresql://library:library@localhost:5432/library
+  DATABASE_URL: postgresql://tickets:tickets@localhost:5432/tickets
   NEXTAUTH_SECRET: ci-only-secret
 
 jobs:
@@ -19,9 +19,9 @@ jobs:
     services: &postgres
       postgres:
         image: postgres:16-alpine
-        env: { POSTGRES_USER: library, POSTGRES_PASSWORD: library, POSTGRES_DB: library }
+        env: { POSTGRES_USER: tickets, POSTGRES_PASSWORD: tickets, POSTGRES_DB: tickets }
         ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U library" --health-interval 2s --health-retries 30
+        options: --health-cmd "pg_isready -U tickets" --health-interval 2s --health-retries 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

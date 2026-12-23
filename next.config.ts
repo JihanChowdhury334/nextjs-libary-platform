@@ -1,9 +1,14 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  // The project previously set typescript.ignoreBuildErrors, which hid 35 type
-  // errors from the build. It typechecks now, so the build enforces it.
-  typedRoutes: false,
+  // Links from when this was a library lending app.
+  async redirects() {
+    return [
+      { source: "/books/:path*", destination: "/events", permanent: false },
+      { source: "/my-books", destination: "/my-tickets", permanent: false },
+      { source: "/dashboard", destination: "/my-tickets", permanent: false },
+    ];
+  },
 };
 
 export default nextConfig;

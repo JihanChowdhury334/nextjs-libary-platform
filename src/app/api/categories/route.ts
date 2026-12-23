@@ -1,15 +1,9 @@
-import { asc } from "drizzle-orm";
-import { db } from "@/db";
-import { categories } from "@/db/schema";
+import { allCategories } from "@/lib/events";
 import { ok, serverError } from "@/lib/api";
 
 export async function GET() {
   try {
-    const rows = await db
-      .select({ id: categories.id, name: categories.name, description: categories.description })
-      .from(categories)
-      .orderBy(asc(categories.name));
-    return ok({ categories: rows });
+    return ok({ categories: await allCategories() });
   } catch (error) {
     return serverError("GET /api/categories", error);
   }
