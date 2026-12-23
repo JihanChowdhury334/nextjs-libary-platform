@@ -39,6 +39,22 @@ export function dueDateFrom(borrowedAt: Date): string {
   return due.toISOString().slice(0, 10);
 }
 
+/** The due date of the borrower's active loan of a book, or null without one. */
+export async function activeLoanDueDate(userId: number, bookId: number): Promise<string | null> {
+  const [loan] = await db
+    .select({ dueDate: borrowings.dueDate })
+    .from(borrowings)
+    .where(
+      and(
+        eq(borrowings.userId, userId),
+        eq(borrowings.bookId, bookId),
+        eq(borrowings.status, "borrowed")
+      )
+    )
+    .limit(1);
+  return loan?.dueDate ?? null;
+}
+
 /**
  * Borrow one copy of a book.
  *

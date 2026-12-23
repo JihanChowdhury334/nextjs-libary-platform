@@ -9,11 +9,16 @@ import BorrowButton from "@/components/BorrowButton";
 import WaitlistButton from "@/components/WaitlistButton";
 import { formatDeadline } from "@/components/WaitlistSection";
 import { currentUser } from "@/lib/auth";
+import { activeLoanDueDate } from "@/lib/loans";
 import { openReservations, queueLength, sweepExpiredHolds } from "@/lib/waitlist";
 
 // This was a client component that imported the database module directly, which
 // cannot run in the browser. It is a server component now: one query, no
 // client-side fetch, no loading flash.
+//
+// Keep it free of a loading.tsx or <Suspense> around the buttons. When someone
+// joined the waitlist while such a boundary was still being revealed, the
+// refreshed page was sometimes dropped and the old one stayed on screen.
 export const dynamic = "force-dynamic";
 
 type Props = { params: Promise<{ id: string }> };
@@ -70,9 +75,10 @@ export default async function BookPage({ params }: Props) {
   const available = book.availableCopies > 0;
 
   const user = await currentUser();
-  const [waiting, reservations] = await Promise.all([
+  const [waiting, reservations, dueDate] = await Promise.all([
     queueLength(book.id),
     user ? openReservations(user.id) : [],
+    user ? activeLoanDueDate(user.id, book.id) : null,
   ]);
   const mine = reservations.find((r) => r.bookId === book.id) ?? null;
   const heldForMe = mine?.status === "ready";
@@ -166,15 +172,34 @@ export default async function BookPage({ params }: Props) {
                 </p>
               )}
 
+              {dueDate && (
+                <p className="mt-3 text-[length:var(--text-small)] text-[var(--color-ok)]">
+                  You have this book until{" "}
+                  <time dateTime={dueDate}>
+                    {new Date(`${dueDate}T00:00:00Z`).toLocaleDateString("en-GB", {
+                      day: "numeric",
+                      month: "long",
+                      timeZone: "UTC",
+                    })}
+                  </time>
+                  .
+                </p>
+              )}
+
               <div className="mt-4 flex flex-col gap-2">
-                {(available || heldForMe || !user) && (
+                {dueDate && (
+                  <Link href="/my-books" className="btn btn-secondary w-full">
+                    Go to my loans
+                  </Link>
+                )}
+                {!dueDate && (available || heldForMe || !user) && (
                   <BorrowButton
                     bookId={book.id}
                     available={available || heldForMe}
                     className="btn btn-primary w-full"
                   />
                 )}
-                {user && (mine || !available) && (
+                {user && !dueDate && (mine || !available) && (
                   <WaitlistButton
                     bookId={book.id}
                     reservationId={mine?.id ?? null}
